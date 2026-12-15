@@ -22,6 +22,12 @@ had missed, and a browser update showed a gap in reading alignment.
 - A frame clips when either axis of `overflow` is not `visible`. The computed shorthand of differing axes
   (`hidden auto` of a drawer that scrolls vertically) matched no keyword, and the scrolled content spilled out of
   the frame. An ellipsis is read from the inline axis alone.
+- Contiguous text nodes of an element are one text layer, as they are one anonymous box in CSS. React renders
+  `{label} popper` as two text nodes; as two layers the space between them was trimmed away and the button read
+  "Showpopper", and a stepper counter `2 / 5` came out as three layers.
+- The text layers of mixed content stand among the element layers in document order. They used to follow all the
+  elements, so text before an element (a sort label before its arrow, a stepper counter between its two buttons, a
+  select value before its chevron) made the children look out of order, and the frame was left without auto layout.
 
 ## 0.2.1, 2026-12-15
 

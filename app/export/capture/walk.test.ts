@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
-import { descendToContent, layerName, signatureOf, syncGeneratedClasses } from './walk.ts'
+import { descendToContent, layerName, signatureOf, syncGeneratedClasses, textRuns } from './walk.ts'
 
 function element(classes: string): Element {
   const node = document.createElement('div')
@@ -66,5 +66,35 @@ describe('content root of a story', () => {
   it('whitespace between tags is not text, an invisible child is not a child', () => {
     const root = mount('<div id="a">\n  <div id="b"><i data-empty></i><span id="c">Text</span></div>\n</div>')
     expect(descendToContent(root).id).toBe('c')
+  })
+})
+
+describe('text runs of an element', () => {
+  function runsOf(build: (element: HTMLElement) => void) {
+    const element = document.createElement('button')
+    build(element)
+    return textRuns(element).map((run) => ({ raw: run.raw, first: run.first.textContent, last: run.last.textContent }))
+  }
+
+  it('contiguous text nodes are one run: the space between `{label} popper` stays', () => {
+    const runs = runsOf((element) => element.append('Show', ' popper', document.createElement('span')))
+    expect(runs).toEqual([{ raw: 'Show popper', first: 'Show', last: ' popper' }])
+  })
+
+  it('an element splits the runs, a comment of server rendering does not', () => {
+    const runs = runsOf((element) => {
+      const back = document.createElement('button')
+      const next = document.createElement('button')
+      element.append(back, '2', document.createComment(''), ' / ', '5', next, 'after')
+    })
+    expect(runs).toEqual([
+      { raw: '2 / 5', first: '2', last: '5' },
+      { raw: 'after', first: 'after', last: 'after' },
+    ])
+  })
+
+  it('blank runs are left out, blank nodes at the edges of a run are not its ends', () => {
+    const runs = runsOf((element) => element.append('\n  ', document.createElement('i'), ' ', 'Label', '\n'))
+    expect(runs).toEqual([{ raw: ' Label\n', first: 'Label', last: 'Label' }])
   })
 })

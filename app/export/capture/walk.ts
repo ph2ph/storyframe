@@ -729,10 +729,8 @@ function visit(
   }
 
   const childElements = layoutChildren(ctx.win, element)
-  const textNodes = [...element.childNodes].filter(
-    (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').trim() !== '',
-  )
-  const text = layerText(textNodes.map((node) => node.textContent ?? '').join(''), style)
+  const runs = textRuns(element)
+  const text = layerText(runs.map((run) => run.raw).join(''), style)
 
   // An element with only text and no appearance is the text layer itself; with padding or a fill it is a frame
   // with auto layout around the text, so that the label in Figma grows together with the frame.
@@ -811,7 +809,11 @@ function visit(
   }
   let index = 0
   const childStyles: CSSStyleDeclaration[] = []
-  const flowStyles: CSSStyleDeclaration[] = []
+  const flowStyles = new Map<TLayerNode, CSSStyleDeclaration>()
+  // Layers of the child elements and of the text runs with the DOM node each starts at: they are put in document
+  // order below, so that text before an element (a sort label before its arrow, a stepper counter between two
+  // buttons) stands before it in auto layout.
+  const placed: { node: TLayerNode; dom: Node }[] = []
   for (const child of childElements) {
     const node = visit(inner, child, rect, `${path}/${index}`, null)
     if (!node) continue
@@ -829,7 +831,7 @@ function visit(
       node.absolute = true
       zIndex.set(node, parseInt(childStyle.zIndex, 10) || 0)
     } else {
-      flowStyles.push(childStyle)
+      flowStyles.set(node, childStyle)
     }
     if (parseFloat(childStyle.flexGrow) > 0) node.grow = 1
     if (childStyle.alignSelf !== 'auto' && childStyle.alignSelf !== 'normal') {
@@ -842,16 +844,17 @@ function visit(
               ? 'center'
               : 'min'
     }
-    children.push(node)
+    placed.push({ node, dom: child })
     childStyles.push(childStyle)
     index += 1
   }
   if (text) {
     const content = contentBox(style, box)
     const lineHeight = textStyleOf(style, inner.scale).lineHeightPx
-    for (const node of textNodes) {
+    for (const run of runs) {
       const range = ctx.win.document.createRange()
-      range.selectNodeContents(node)
+      range.setStartBefore(run.first)
+      range.setEndAfter(run.last)
       const textRect = range.getBoundingClientRect()
       if (textRect.width === 0) continue
       const textBox = relativeBox(textRect, rect)
@@ -865,19 +868,15 @@ function visit(
         : cut
           ? { ...line, w: Math.max(1, round(content.x + content.w - textBox.x)) }
           : line
-      children.push(
-        textNode(
-          inner,
-          style,
-          layerText(node.textContent ?? '', style),
-          layerBox,
-          `${path}/t${index}`,
-          multiline || cut,
-        ),
-      )
+      placed.push({
+        node: textNode(inner, style, layerText(run.raw, style), layerBox, `${path}/t${index}`, multiline || cut),
+        dom: run.first,
+      })
       index += 1
     }
   }
+  placed.sort((a, b) => (a.dom.compareDocumentPosition(b.dom) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+  children.push(...placed.map((item) => item.node))
   const after = pseudoNode(inner, element, '::after', box, `${path}/after`, 'last')
   if (after) {
     children.push(after)
@@ -891,7 +890,11 @@ function visit(
       flowing.map((child) => child.box),
       box,
     )
-    absorbEdgeMargins(frame.layout, flowStyles[0] ?? null, flowStyles[flowStyles.length - 1] ?? null)
+    absorbEdgeMargins(
+      frame.layout,
+      flowStyles.get(flowing[0]) ?? null,
+      flowStyles.get(flowing[flowing.length - 1]) ?? null,
+    )
     if (style.flexDirection.endsWith('-reverse') && frame.layout.mode !== 'none') flowing.reverse()
   } else if (flowing.length > 0 && isStack(flowing.map((child) => child.box))) {
     // A block container with a stack of children (CardContent, an item label) is an auto layout column.
@@ -1005,6 +1008,40 @@ function sizingOf(
  * Element children for layout; `display: contents` has no box of its own, so its children take its place
  * (DataGrid wrappers).
  */
+/** Text of an element between its child elements: contiguous text nodes with their first and last non-blank one. */
+export interface ITextRun {
+  raw: string
+  first: Node
+  last: Node
+}
+
+/**
+ * Runs of the element's own text, each a layer: contiguous text nodes are one anonymous box in CSS, one line in
+ * the browser. React renders `{label} popper` as two text nodes, and as two layers the space between them is lost
+ * to trimming. Comments (the separators of server rendering) do not break a run; blank runs are left out.
+ */
+export function textRuns(element: Element): ITextRun[] {
+  const runs: ITextRun[] = []
+  let current: { raw: string; nodes: Node[] } | null = null
+  const close = () => {
+    const filled = current?.nodes.filter((node) => (node.textContent ?? '').trim() !== '') ?? []
+    if (current && filled.length > 0) runs.push({ raw: current.raw, first: filled[0], last: filled[filled.length - 1] })
+    current = null
+  }
+  for (const node of element.childNodes) {
+    if (node.nodeType === Node.COMMENT_NODE) continue
+    if (node.nodeType !== Node.TEXT_NODE) {
+      close()
+      continue
+    }
+    current ??= { raw: '', nodes: [] }
+    current.raw += node.textContent ?? ''
+    current.nodes.push(node)
+  }
+  close()
+  return runs
+}
+
 function layoutChildren(win: Window, element: Element): Element[] {
   const result: Element[] = []
   for (const child of element.children) {
