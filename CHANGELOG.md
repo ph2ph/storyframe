@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1, 2026-12-15
 
 Text layers are placed by the line, not by the glyphs. The export measured a text by its range, which covers only
 the glyphs, while a Figma text layer is as tall as its line; with a line height well above the font's own (MUI
