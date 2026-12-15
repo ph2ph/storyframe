@@ -10,6 +10,7 @@ import {
   parseColor,
   parseLinearGradient,
   parseRadius,
+  parseRepeatingLinearGradient,
   splitTopLevel,
 } from './css.ts'
 
@@ -64,5 +65,45 @@ describe('CSS parsing', () => {
     expect(isCollapsedTransform('matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)')).toBe(false)
     expect(isCollapsedTransform('matrix(0.75, 0, 0, 0.75, 0, 0)')).toBe(false)
     expect(isCollapsedTransform('none')).toBe(false)
+  })
+
+  it('a repeating gradient is unrolled into an ordinary one over the whole gradient line', () => {
+    const CLEAR = { r: 0, g: 0, b: 0, a: 0 }
+    const LINE = { r: 0.2118, g: 0.1961, b: 0.1843, a: 0.08 }
+    // A horizontal hatch on a 20 px wide box: a 4 px period, the last 1 px of it is the line.
+    const hatch = parseRepeatingLinearGradient(
+      'repeating-linear-gradient(90deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, 0) 3px, rgba(54, 50, 47, 0.08) 3px, rgba(54, 50, 47, 0.08) 4px)',
+      20,
+      10,
+    )
+    expect(hatch?.angle).toBe(90)
+    expect(hatch?.stops).toHaveLength(20)
+    expect(hatch?.stops.slice(0, 5)).toEqual([
+      { pos: 0, color: CLEAR },
+      { pos: 0.15, color: CLEAR },
+      { pos: 0.15, color: LINE },
+      { pos: 0.2, color: LINE },
+      { pos: 0.2, color: CLEAR },
+    ])
+    expect(hatch?.stops.at(-1)).toEqual({ pos: 1, color: LINE })
+
+    // At 45 degrees the gradient line runs from corner to corner: 30·sin + 40·cos ≈ 49.5 px, eight periods of 7.
+    const diagonal = parseRepeatingLinearGradient(
+      'repeating-linear-gradient(45deg, rgba(0, 0, 0, 0) 0px, rgba(0, 0, 0, 0) 6px, rgb(54, 50, 47) 6px, rgb(54, 50, 47) 7px)',
+      30,
+      40,
+    )
+    expect(diagonal?.stops[1].pos).toBeCloseTo(6 / 49.4975, 3)
+    expect(diagonal?.stops.at(-1)?.pos).toBe(1)
+    expect(diagonal?.stops.every((stop, i, all) => i === 0 || stop.pos >= all[i - 1].pos)).toBe(true)
+
+    // Positions in percent are fractions of the gradient line; a period of zero and a hatch too fine are not transferred.
+    expect(
+      parseRepeatingLinearGradient('repeating-linear-gradient(90deg, #000 0%, #fff 50%)', 20, 10)?.stops,
+    ).toHaveLength(4)
+    expect(parseRepeatingLinearGradient('repeating-linear-gradient(90deg, #000 2px, #fff 2px)', 20, 10)).toBeNull()
+    expect(parseRepeatingLinearGradient('repeating-linear-gradient(90deg, #000, #fff 1px)', 2000, 10)).toBeNull()
+    expect(parseRepeatingLinearGradient('linear-gradient(90deg, #000, #fff)', 20, 10)).toBeNull()
+    expect(parseLinearGradient('repeating-linear-gradient(90deg, #000, #fff 4px)')).toBeNull()
   })
 })

@@ -7,7 +7,10 @@
  * Figma itself check those.
  *
  *   storyframe emulate [--kit <export>/kit.json] [--out <workDir>/shots/emulated]
- *                      [--only <substring of a component set or story id>]
+ *                      [--only <substring of a component set or story id>] [--dark]
+ *
+ * `--dark` also draws the dark copy of every component set, as the plugin builds it on a plan without variable
+ * modes: the same layers with the dark values of the colors, into the folders `<set>@dark`.
  */
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -17,23 +20,35 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { evaluate, launchChrome, openTab, serveStatic } from '../lib/storybook-shots.ts'
 import {
+  DARK_MATTE,
+  darkCopyId,
   SVG_TINT,
   type IColorToken,
   type IComponentAxis,
   type IComponentExport,
+  type IEffectToken,
   type IKitBundle,
   type TColorRef,
+  type TEffect,
   type TLayerNode,
   type TLayout,
   type TPaint,
 } from './capture/types.ts'
 import { loadProject } from './paths.ts'
 
-/** What `render` needs from the export: color tokens by id, SVG markup by key, component sets by id. */
+/** Which values of the colors a tree is drawn with: the dark ones for the dark copy of a set. */
+type TScheme = 'light' | 'dark'
+
+/**
+ * What `render` needs from the export: color tokens by id, SVG markup by key, component sets by id, shadow
+ * tokens by id and the scheme of the tree.
+ */
 interface IRenderContext {
   tokens: Map<string, IColorToken>
   assets: Record<string, string>
   components: Map<string, IComponentExport>
+  effects: Map<string, IEffectToken>
+  scheme: TScheme
 }
 
 /** The parent's layout and whether it hugs its content along the main and cross axes. */
@@ -49,21 +64,38 @@ interface IEmulationJob {
   folder: string
   name: string
   tree: TLayerNode
+  scheme: TScheme
 }
 
-/** CSS color of a reference: for a token, the light value from the export; for a literal, its light value. */
-function cssColor(tokens: Map<string, IColorToken>, ref: TColorRef | undefined): string {
+/** CSS color of a reference in the scheme of the tree: the value of the token from the export, or the literal. */
+function cssColor(context: IRenderContext, ref: TColorRef | undefined): string {
   if (!ref) return 'transparent'
-  const value = 'token' in ref ? tokens.get(ref.token)?.light : ref.light
+  const value = 'token' in ref ? context.tokens.get(ref.token)?.[context.scheme] : ref[context.scheme]
   if (!value) return 'magenta'
   const alpha = value.a * ('token' in ref && ref.opacity !== undefined ? ref.opacity : 1)
   return `rgba(${Math.round(value.r * 255)}, ${Math.round(value.g * 255)}, ${Math.round(value.b * 255)}, ${alpha})`
 }
 
-function cssPaint(tokens: Map<string, IColorToken>, paint: TPaint): string {
+function cssPaint(context: IRenderContext, paint: TPaint): string {
   if (paint.kind === 'solid')
-    return `linear-gradient(${cssColor(tokens, paint.color)}, ${cssColor(tokens, paint.color)})`
-  return `linear-gradient(${paint.angle}deg, ${paint.stops.map((stop) => `${cssColor(tokens, stop.color)} ${stop.pos * 100}%`).join(', ')})`
+    return `linear-gradient(${cssColor(context, paint.color)}, ${cssColor(context, paint.color)})`
+  return `linear-gradient(${paint.angle}deg, ${paint.stops.map((stop) => `${cssColor(context, stop.color)} ${stop.pos * 100}%`).join(', ')})`
+}
+
+/**
+ * Shadows of a frame in the scheme of the tree. The dark mode of a theme shadow may differ in geometry, while
+ * the tree keeps the light one: a frame that names a shadow token takes the dark shadows from the token, as
+ * the plugin does for a dark copy.
+ */
+function shadowsOf(context: IRenderContext, effects: TEffect[], effectStyle: string | undefined): TEffect[] {
+  const shadows = effects.filter((effect) => effect.type !== 'backgroundBlur')
+  if (context.scheme === 'light' || !effectStyle) return shadows
+  // The colors of a token's mode are literals of that mode, written into `light`: read as the dark values here.
+  return (context.effects.get(effectStyle)?.dark ?? shadows).map((effect) =>
+    effect.type === 'backgroundBlur' || !('light' in effect.color)
+      ? effect
+      : { ...effect, color: { light: effect.color.light, dark: effect.color.light } },
+  )
 }
 
 const JUSTIFY = { min: 'flex-start', center: 'center', max: 'flex-end', 'space-between': 'space-between' }
@@ -75,7 +107,7 @@ const ALIGN_SELF = { min: 'flex-start', center: 'center', max: 'flex-end' }
  * FILL on a child of a hug-content parent or inside a wrapping row becomes FIXED.
  */
 function render(node: TLayerNode, context: IRenderContext, parent: IParentPlacement | null): string {
-  const { tokens, assets, components } = context
+  const { assets, components } = context
   const style = ['box-sizing: border-box', 'position: relative', 'flex: none']
   const inFlow = parent && parent.layout.mode !== 'none' && !node.absolute
   if (!parent || parent.layout.mode === 'none' || node.absolute) {
@@ -134,13 +166,13 @@ function render(node: TLayerNode, context: IRenderContext, parent: IParentPlacem
         `font-size: ${s.sizePx}px`,
         `line-height: ${s.lineHeightPx}px`,
         `letter-spacing: ${s.letterSpacingPx}px`,
-        `color: ${cssColor(tokens, node.color)}`,
+        `color: ${cssColor(context, node.color)}`,
         `text-align: ${s.align}`,
         `white-space: ${node.autoResize === 'both' ? 'pre' : 'pre-wrap'}`,
         `text-transform: ${{ original: 'none', upper: 'uppercase', lower: 'lowercase', title: 'capitalize' }[s.textCase]}`,
         `text-decoration: ${{ none: 'none', underline: 'underline', strike: 'line-through' }[s.decoration]}`,
       )
-      if (node.decorationColor) style.push(`text-decoration-color: ${cssColor(tokens, node.decorationColor)}`)
+      if (node.decorationColor) style.push(`text-decoration-color: ${cssColor(context, node.decorationColor)}`)
       if (node.decorationThickness) style.push(`text-decoration-thickness: ${node.decorationThickness}px`)
       if (node.decorationOffset) style.push(`text-underline-offset: ${node.decorationOffset}px`)
       if (node.truncate) style.push('overflow: hidden', 'text-overflow: ellipsis', 'white-space: nowrap')
@@ -148,7 +180,7 @@ function render(node: TLayerNode, context: IRenderContext, parent: IParentPlacem
       return `<div style="${style.join('; ')}">${text}</div>`
     }
     case 'svg': {
-      const markup = (assets[node.asset] ?? '').replaceAll(SVG_TINT, cssColor(tokens, node.color))
+      const markup = (assets[node.asset] ?? '').replaceAll(SVG_TINT, cssColor(context, node.color))
       style.push('overflow: hidden', `width: ${node.box.w}px`, `height: ${node.box.h}px`)
       return `<div style="${style.join('; ')}">${markup.replace('<svg', '<svg style="display:block;width:100%;height:100%"')}</div>`
     }
@@ -161,7 +193,9 @@ function render(node: TLayerNode, context: IRenderContext, parent: IParentPlacem
       const label = Object.values(node.overrides.text)[0]
       // A variant was found among the set's variants: the set exists.
       const labelPath = set!.textProps[0]?.path
-      const tree = label !== undefined && labelPath ? withText(variant.tree, labelPath, label) : variant.tree
+      // Inside a dark copy the instance is of the dark copy: its dark tree, where the set has one.
+      const source = context.scheme === 'dark' ? (variant.darkTree ?? variant.tree) : variant.tree
+      const tree = label !== undefined && labelPath ? withText(source, labelPath, label) : source
       // An instance is the variant root with the node's placement in its parent.
       return render(
         { ...tree, box: node.box, absolute: node.absolute, grow: node.grow, alignSelf: node.alignSelf },
@@ -187,16 +221,16 @@ function render(node: TLayerNode, context: IRenderContext, parent: IParentPlacem
         style.push(
           `background: ${[...node.fills]
             .reverse()
-            .map((paint) => cssPaint(tokens, paint))
+            .map((paint) => cssPaint(context, paint))
             .join(', ')}`,
         )
       const [tl, tr, br, bl] = node.radius.values
       style.push(`border-radius: ${tl}px ${tr}px ${br}px ${bl}px`)
-      const shadows = node.effects
+      const shadows = shadowsOf(context, node.effects, node.effectStyle)
         .filter((effect) => effect.type !== 'backgroundBlur')
         .map(
           (effect) =>
-            `${effect.type === 'inner' ? 'inset ' : ''}${effect.offset.x}px ${effect.offset.y}px ${effect.blur}px ${effect.spread}px ${cssColor(tokens, effect.color)}`,
+            `${effect.type === 'inner' ? 'inset ' : ''}${effect.offset.x}px ${effect.offset.y}px ${effect.blur}px ${effect.spread}px ${cssColor(context, effect.color)}`,
         )
       if (shadows.length) style.push(`box-shadow: ${shadows.join(', ')}`)
       const blur = node.effects.find((effect) => effect.type === 'backgroundBlur')
@@ -215,8 +249,8 @@ function render(node: TLayerNode, context: IRenderContext, parent: IParentPlacem
       let stroke = ''
       if (node.stroke) {
         const [t, r, b, l] = node.stroke.weights
-        const color = cssColor(tokens, node.stroke.color)
-        const image = node.stroke.paint ? `border-image: ${cssPaint(tokens, node.stroke.paint)} 1;` : ''
+        const color = cssColor(context, node.stroke.color)
+        const image = node.stroke.paint ? `border-image: ${cssPaint(context, node.stroke.paint)} 1;` : ''
         stroke = `<div style="position:absolute; inset:0; box-sizing:border-box; pointer-events:none; border-style:${node.stroke.dash ? 'dashed' : 'solid'}; border-color:${color}; border-width:${t}px ${r}px ${b}px ${l}px; border-radius:${tl}px ${tr}px ${br}px ${bl}px; ${image}"></div>`
       }
       return `<div style="${style.join('; ')}">${children}${stroke}</div>`
@@ -242,21 +276,29 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
       kit: { type: 'string', default: path.join(paths.out, 'kit.json') },
       out: { type: 'string', default: paths.shots.emulated },
       only: { type: 'string' },
+      dark: { type: 'boolean', default: false },
     },
   })
   const bundle = JSON.parse(await readFile(path.resolve(root, values.kit), 'utf8')) as IKitBundle
-  const context: IRenderContext = {
+  const base: Omit<IRenderContext, 'scheme'> = {
     tokens: new Map(bundle.tokens.colors.map((token) => [token.id, token])),
     assets: bundle.assets.svg,
     components: new Map(bundle.components.map((component) => [component.id, component])),
+    effects: new Map(bundle.tokens.effects.map((token) => [token.id, token])),
   }
   const jobs: IEmulationJob[] = []
   for (const component of bundle.components) {
     for (const variant of component.variants) {
-      jobs.push({ folder: component.id, name: variantKey(variant.variant, component.axes), tree: variant.tree })
+      const name = variantKey(variant.variant, component.axes)
+      jobs.push({ folder: component.id, name, tree: variant.tree, scheme: 'light' })
+      if (values.dark) {
+        const tree = variant.darkTree ?? variant.tree
+        jobs.push({ folder: darkCopyId(component.id), name, tree, scheme: 'dark' })
+      }
     }
   }
-  for (const story of bundle.stories) jobs.push({ folder: 'stories', name: story.id, tree: story.tree })
+  for (const story of bundle.stories)
+    jobs.push({ folder: 'stories', name: story.id, tree: story.tree, scheme: 'light' })
   const selected = values.only
     ? jobs.filter((job) => `${job.folder}/${job.name}`.toLowerCase().includes(values.only!.toLowerCase()))
     : jobs
@@ -272,13 +314,16 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
     await tab.send('Page.navigate', { url: `${origin}/iframe.html` })
     await new Promise((resolve) => setTimeout(resolve, 1500))
     for (const [index, job] of selected.entries()) {
-      const html = render(job.tree, context, null)
+      const html = render(job.tree, { ...base, scheme: job.scheme }, null)
+      const matte = job.scheme === 'dark' ? `rgb(${DARK_MATTE.join(', ')})` : '#fff'
       const rect = await evaluate(
         tab,
-        (win, markup) => {
+        (win, markup, background) => {
           const doc = win.document
-          doc.body.innerHTML = `<div id="storyframe-emulated" style="position:absolute;left:0;top:0;background:#fff">${markup}</div>`
+          doc.body.innerHTML = `<div id="storyframe-emulated" style="position:absolute;left:0;top:0;background:${background}">${markup}</div>`
           doc.body.style.margin = '0'
+          // A box of a fractional height ends inside a pixel row: what shows through there is the matte as well.
+          doc.body.style.background = background
           return doc.fonts.ready.then(() => {
             // The wrapper was just written, and `render` always returns an element.
             const node = doc.getElementById('storyframe-emulated')!.firstElementChild!
@@ -286,7 +331,7 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
             return { x: box.left, y: box.top, width: box.width, height: box.height }
           })
         },
-        [html],
+        [html, matte],
         `${job.folder}/${job.name}`,
       )
       if (!rect || rect.width === 0 || rect.height === 0) continue

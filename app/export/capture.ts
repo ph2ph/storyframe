@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { build } from 'esbuild'
 import { evaluate, launchChrome, openStory, openTab, serveStatic, type ITab } from '../lib/storybook-shots.ts'
+import { DARK_COPY, DARK_MATTE } from './capture/types.ts'
 import type { ICaptureResult } from './capture/walk.ts'
 import { findRootSelector } from './discover.ts'
 
@@ -54,6 +55,11 @@ export interface IShootJob {
   slotIndex?: number
   /** Folder of the reference screenshots under `shots`, by default `name`. */
   shotsFolder?: string
+  /**
+   * Also take the dark mode reference, into the folder with the dark copy suffix: for component sets, when the
+   * session captures dark references.
+   */
+  darkShots?: boolean
 }
 
 /** Converter results of a sample in each mode. */
@@ -242,17 +248,21 @@ function captureIn(win: Window, selector: string, name: string) {
  * the export from Figma (`compare.mjs`). The page background is suppressed for the duration of the screenshot
  * so that both sides are compared on white.
  */
-async function shootReference(tab: ITab, selector: string): Promise<Buffer | null> {
+async function shootReference(tab: ITab, selector: string, matte = '#fff'): Promise<Buffer | null> {
   const rect = await evaluate(
     tab,
-    (win, target) => {
+    (win, target, background) => {
       const element = win.__storyframeCapture.find(target)
       if (!element) return null
+      // Layers of the story outside its root (portals) are part of the picture. They are collected before the
+      // siblings of the Storybook root get hidden below: a hidden layer would no longer count as an overlay.
+      const overlays = win.__storyframeCapture.overlays(target)
+      const area = win.__storyframeCapture.bounds(target)
       const doc = win.document
       const style = doc.createElement('style')
       style.id = 'storyframe-shot-background'
       style.textContent = [
-        'html, body, #storybook-root { background: #fff !important; background-image: none !important }',
+        `html, body, #storybook-root { background: ${background} !important; background-image: none !important }`,
         '[data-storyframe-hide] { visibility: hidden !important }',
         '[data-storyframe-show] { visibility: visible !important }',
       ].join('\n')
@@ -288,9 +298,14 @@ async function shootReference(tab: ITab, selector: string): Promise<Buffer | nul
         if (parent !== doc.body) parent.setAttribute(keep ? 'data-storyframe-show' : 'data-storyframe-hide', '')
       }
       element.setAttribute('data-storyframe-show', '')
-      return { x: box.left + win.scrollX, y: box.top + win.scrollY, width: box.width, height: box.height }
+      for (const overlay of overlays) {
+        overlay.removeAttribute('data-storyframe-hide')
+        overlay.setAttribute('data-storyframe-show', '')
+      }
+      const shot = area ?? box
+      return { x: shot.left + win.scrollX, y: shot.top + win.scrollY, width: shot.width, height: shot.height }
     },
-    [selector],
+    [selector, matte],
     'shot rect',
   )
   if (!rect || rect.width === 0 || rect.height === 0) return null
@@ -426,6 +441,7 @@ export async function createCaptureSession({
       samples,
       slotIndex = 0,
       shotsFolder = name,
+      darkShots = false,
     }: IShootJob): Promise<Record<string, TSampleCapture>> {
       const slot = pool[slotIndex % pool.length]
       const results: Record<string, TSampleCapture> = {}
@@ -447,10 +463,11 @@ export async function createCaptureSession({
             try {
               results[sample.key] ??= {}
               results[sample.key][mode] = await evaluate(slot.tab, captureIn, [root, name], label)
-              if (shots && mode === 'light') {
-                const png = await shootReference(slot.tab, root)
+              if (shots && (mode === 'light' || darkShots)) {
+                const dark = mode === 'dark'
+                const png = await shootReference(slot.tab, root, dark ? `rgb(${DARK_MATTE.join(', ')})` : '#fff')
                 if (png) {
-                  const dir = path.join(shots, shotsFolder)
+                  const dir = path.join(shots, dark ? `${shotsFolder}${DARK_COPY}` : shotsFolder)
                   await mkdir(dir, { recursive: true })
                   await writeFile(path.join(dir, `${sample.key.replaceAll('/', '-')}.png`), png)
                 }

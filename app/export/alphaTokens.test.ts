@@ -78,4 +78,34 @@ describe('deriveAlphaTokens', () => {
     expect(data.tokens.colors).toHaveLength(4)
     expect(deriveAlphaTokens(data as unknown as IAlphaTokensBundle)).toEqual([])
   })
+
+  it('an alpha of its own in the dark mode gives a token with both alphas in the name and the values', () => {
+    const data = {
+      tokens: { colors: [{ ...base }] },
+      components: [
+        {
+          variants: [
+            {
+              tree: {
+                type: 'frame',
+                // A selected row: `alpha(main, 0.08)` in the light mode, `alpha(main, 0.16)` in the dark one.
+                fills: [{ kind: 'solid', color: { token: 'palette.primary.main', opacity: 0.08, darkOpacity: 0.16 } }],
+                effects: [],
+                children: [],
+              },
+            },
+          ],
+        },
+      ],
+    }
+    const [token] = deriveAlphaTokens(data as unknown as IAlphaTokensBundle)
+    expect(token).toMatchObject({
+      id: 'palette.primary.main@0.08|0.16',
+      name: 'primary/main-08-16',
+      light: { a: 0.08 },
+      dark: { a: 0.16 },
+    })
+    expect(token.description).toContain('8 % opacity in the light mode and 16 % in the dark one')
+    expect(data.components[0].variants[0].tree.fills[0].color).toEqual({ token: 'palette.primary.main@0.08|0.16' })
+  })
 })

@@ -14,6 +14,7 @@ export type { IStoryframeTheme }
 
 const cssValue = v.union([v.string(), v.number()])
 const code = v.optional(v.string())
+const renamedFrom = v.optional(v.array(v.string()))
 
 const themeSchema = v.object({
   fonts: v.array(v.object({ family: v.string(), weights: v.array(v.number()) })),
@@ -21,6 +22,7 @@ const themeSchema = v.object({
     v.pipe(
       v.object({
         id: v.string(),
+        renamedFrom,
         name: v.optional(v.string()),
         light: v.nullable(v.string()),
         dark: v.optional(v.nullable(v.string())),
@@ -31,6 +33,7 @@ const themeSchema = v.object({
           v.object({ fill: v.optional(v.number()), text: v.optional(v.number()), stroke: v.optional(v.number()) }),
         ),
         text: v.optional(v.boolean()),
+        optional: v.optional(v.boolean()),
       }),
       v.check(
         (color) => typeof color.light === 'string' || typeof color.dark === 'string',
@@ -41,6 +44,7 @@ const themeSchema = v.object({
   numbers: v.array(
     v.object({
       id: v.string(),
+      renamedFrom,
       name: v.string(),
       value: v.number(),
       scope: v.picklist(['radius', 'gap']),
@@ -52,6 +56,7 @@ const themeSchema = v.object({
   typography: v.array(
     v.object({
       id: v.string(),
+      renamedFrom,
       name: v.optional(v.string()),
       fontFamily: v.string(),
       fontSize: v.number(),
@@ -65,6 +70,7 @@ const themeSchema = v.object({
   shadows: v.array(
     v.object({
       id: v.string(),
+      renamedFrom,
       name: v.optional(v.string()),
       light: v.string(),
       dark: v.optional(v.string()),

@@ -16,10 +16,11 @@ import {
   parseLinearGradient,
   parsePx,
   parseRadius,
+  parseRepeatingLinearGradient,
   sameColor,
 } from './css.ts'
 import { absorbEdgeMargins, absorbOffsets, flexLayout, gapsVary, isFlex, uniformGap, unstretched } from './layout.ts'
-import { hashString, maskToSvg, serializeSvg, svgFromMask } from './svg.ts'
+import { hashString, maskToSvg, rotatedBoxSvg, serializeSvg, svgFromMask } from './svg.ts'
 import { SVG_TINT } from './types.ts'
 import type {
   IBox,
@@ -61,6 +62,8 @@ interface IWalkContext {
    * the SVG do not.
    */
   rotation: TLinear
+  /** Path of the captured root: `''`, or the content layer of a stage with overlays. */
+  rootPath: string
 }
 
 /** Linear part of a CSS matrix `[a, b, c, d]`: `matrix(a, b, c, d, tx, ty)` without translation. */
@@ -74,6 +77,27 @@ const IDENTITY: TLinear = [1, 0, 0, 1]
  * semantics of any library: MUI BEM classes, Bootstrap `btn btn-primary`, Tailwind utilities.
  */
 const GENERATED_CLASS = /^(css|sc|jsx|svelte|astro|emotion|tw)-[A-Za-z0-9]|__[A-Za-z0-9_-]{5,}$/
+
+/**
+ * Class prefixes of the Emotion caches on the page. A cache created with its own `key` names its classes
+ * `<key>-<hash>` instead of `css-<hash>` and marks its style tags with `data-emotion="<key>"`: the prefix is
+ * read from the page, since a hash in the signature would tie an instance to the exact styles of the variant.
+ */
+let emotionPrefixes: string[] = []
+
+/** Reads the Emotion cache keys of the document; `captureElement` calls it before every walk. */
+export function syncGeneratedClasses(doc: Document): void {
+  const keys = new Set<string>()
+  for (const style of doc.querySelectorAll('style[data-emotion]')) {
+    const key = (style.getAttribute('data-emotion') ?? '').trim().split(/\s+/)[0]
+    if (key) keys.add(`${key}-`)
+  }
+  emotionPrefixes = [...keys]
+}
+
+function isGenerated(name: string): boolean {
+  return GENERATED_CLASS.test(name) || emotionPrefixes.some((prefix) => name.startsWith(prefix))
+}
 
 function round(value: number): number {
   return Math.round(value * 100) / 100
@@ -89,7 +113,7 @@ function relativeBox(rect: DOMRect, parent: DOMRect): IBox {
 
 /** Element classes without the generated ones: the variant signature for finding instances. */
 export function signatureOf(element: Element): string[] {
-  return [...element.classList].filter((name) => !GENERATED_CLASS.test(name)).sort()
+  return [...element.classList].filter((name) => !isGenerated(name)).sort()
 }
 
 /**
@@ -101,7 +125,7 @@ export function layerName(element: Element, fallback: string): string {
   let component: string | null = null
   let first: string | null = null
   for (const name of element.classList) {
-    if (GENERATED_CLASS.test(name)) continue
+    if (isGenerated(name)) continue
     first ??= name
     const match = /^([A-Za-z][A-Za-z0-9]*)-([A-Za-z][A-Za-z0-9]*)$/.exec(name)
     if (!match) continue
@@ -131,16 +155,23 @@ function colorOf(ctx: IWalkContext, value: string): IRgba | null {
   return ctx.brightness === 1 ? color : brighten(color, ctx.brightness)
 }
 
-function fillsOf(ctx: IWalkContext, style: CSSStyleDeclaration, warnings: string[]): TPaint[] {
+/**
+ * Fills of an element. `box` is the size the background is painted over: a repeating gradient needs it to be
+ * unrolled into an ordinary one; without a box it is not transferred.
+ */
+function fillsOf(ctx: IWalkContext, style: CSSStyleDeclaration, warnings: string[], box?: IBox): TPaint[] {
   const fills: TPaint[] = []
   const background = colorOf(ctx, style.backgroundColor)
   if (background) fills.push({ kind: 'solid', color: approx(ctx, literal(background)) })
   if (style.backgroundImage && style.backgroundImage !== 'none') {
-    const gradient = parseLinearGradient(style.backgroundImage)
+    const gradient =
+      parseLinearGradient(style.backgroundImage) ??
+      (box ? parseRepeatingLinearGradient(style.backgroundImage, box.w, box.h) : null)
     if (gradient) {
       fills.push({
         kind: 'linear',
         angle: gradient.angle,
+        // A fully transparent stop is a literal like any other: in a hatch it is the gap between the lines.
         stops: gradient.stops.map((stop) => ({ pos: stop.pos, color: literal(stop.color) })),
       })
     } else warnings.push(`background ${style.backgroundImage.slice(0, 40)}… not transferred`)
@@ -349,7 +380,7 @@ function svgTexts(ctx: IWalkContext, svg: SVGElement, path: string): ITextNode[]
  */
 function svgLayer(ctx: IWalkContext, element: SVGElement, style: CSSStyleDeclaration, box: IBox, path: string) {
   const warnings: string[] = []
-  const fills = fillsOf(ctx, style, warnings)
+  const fills = fillsOf(ctx, style, warnings, box)
   const stroke = strokeOf(ctx, style)
   const effects = effectsOf(style)
   const inset = [
@@ -454,6 +485,41 @@ function translation(transform: string): { x: number; y: number } {
   return { x: round(parts[4] ?? 0), y: round(parts[5] ?? 0) }
 }
 
+/**
+ * A box with a plain fill turned by a CSS rotation is a vector: an upright frame would fill the whole place of
+ * the turned box (the arrow of a tooltip, a square turned by 45° under the clipping of its parent, came out as
+ * a rectangle). `box` is the unturned box in the parent, `linear` the rotation with the scale, `origin` the
+ * transform origin in the box's own coordinates. `null` if the look needs a frame: a border, a shadow, no fill.
+ */
+function turnedBox(
+  ctx: IWalkContext,
+  style: CSSStyleDeclaration,
+  box: IBox,
+  linear: TLinear,
+  origin: { x: number; y: number },
+  path: string,
+): ISvgNode | null {
+  const color = colorOf(ctx, style.backgroundColor)
+  if (!color || strokeOf(ctx, style) || effectsOf(style).length > 0) return null
+  if (style.backgroundImage && style.backgroundImage !== 'none') return null
+  const shape = rotatedBoxSvg(box.w, box.h, linear, origin, SVG_TINT)
+  const key = hashString(shape.markup)
+  ctx.assets[key] = shape.markup
+  const node: ISvgNode = {
+    type: 'svg',
+    path,
+    name: 'Mark',
+    box: { x: round(box.x + shape.box.x), y: round(box.y + shape.box.y), w: shape.box.w, h: shape.box.h },
+    asset: key,
+    color: approx(ctx, literal(color)),
+    // The turned outline reaches past the place of the box: it is positioned by its own box, not by auto layout.
+    absolute: true,
+  }
+  const opacity = parseFloat(style.opacity)
+  if (opacity < 1) node.opacity = opacity
+  return node
+}
+
 /** A pseudo-element with content is a layer: the checkbox square, the chip dot, the check mark via `mask-image`. */
 function pseudoNode(
   ctx: IWalkContext,
@@ -504,6 +570,22 @@ function pseudoNode(
       color: approx(ctx, literal(color)),
       absolute: absolute || undefined,
     }
+  }
+  const turn = rotationOf(style.transform)
+  if (turn) {
+    const scale = transformScale(style.transform)
+    const [originX, originY] = style.transformOrigin.split(' ').map((part) => parsePx(part))
+    // The translation of an absolute pseudo-element is already in its box.
+    const placed = absolute ? box : { ...box, x: round(box.x + shift.x), y: round(box.y + shift.y) }
+    const turned = turnedBox(
+      ctx,
+      style,
+      placed,
+      turn.map((value) => value * scale) as TLinear,
+      { x: originX || 0, y: originY || 0 },
+      path,
+    )
+    if (turned) return turned
   }
   const warnings: string[] = []
   const frame: IFrameNode = {
@@ -670,7 +752,7 @@ function visit(
     frame.children.push(textNode(inner, style, text, layerBox, `${path}/0`, multiline || cut))
     frame.layout = isFlex(style.display) ? flexLayout(style, [layerBox]) : blockLayout(style)
     frame.layout = absorbOffsets(frame.layout, [layerBox], box)
-    frame.sizing = sizingOf(style, frame.layout, box, frame.children, path === '')
+    frame.sizing = sizingOf(style, frame.layout, box, frame.children, path === ctx.rootPath)
     return frame
   }
 
@@ -799,7 +881,7 @@ function visit(
     ...positioned.filter((child) => (zIndex.get(child) ?? 0) >= 0).sort(byZ),
   ]
   if ((rect.width === 0 || rect.height === 0) && children.length === 0) return null
-  frame.sizing = sizingOf(style, frame.layout, box, children, path === '')
+  frame.sizing = sizingOf(style, frame.layout, box, children, path === ctx.rootPath)
   frame.children = children
   if (style.minWidth !== 'auto' && style.minWidth !== '0px' && !style.minWidth.endsWith('%'))
     frame.minWidth = parsePx(style.minWidth)
@@ -970,7 +1052,7 @@ function frameNode(
     name: name ?? layerName(element, element.tagName.toLowerCase()),
     box,
     layout: { mode: 'none' },
-    fills: fillsOf(ctx, style, warnings),
+    fills: fillsOf(ctx, style, warnings, box),
     stroke: strokeOf(ctx, style),
     radius: radiusOf(style, box),
     effects: effectsOf(style),
@@ -1013,7 +1095,7 @@ function inheritAppearance(ctx: IWalkContext, root: Element, tree: IFrameNode): 
     const insideBorder = !matches(outer) && matches(inner)
     if (!matches(outer) && !insideBorder) break
     const warnings: string[] = []
-    if (tree.fills.length === 0) tree.fills = fillsOf(ctx, style, warnings)
+    if (tree.fills.length === 0) tree.fills = fillsOf(ctx, style, warnings, tree.box)
     if (tree.radius.values.every((value) => value === 0)) {
       const radius = radiusOf(style, tree.box)
       if (radius.values.some((value) => value > 0)) {
@@ -1034,22 +1116,64 @@ function inheritAppearance(ctx: IWalkContext, root: Element, tree: IFrameNode): 
   }
 }
 
-/** Layer tree of the root with the given name; `signature` is the semantic classes of the root. */
-export function captureElement(win: Window, root: Element, name: string): ICaptureResult {
+/** Path of the story content inside a stage, and the path prefix of the overlay layers. */
+const CONTENT_PATH = '/content'
+const OVERLAY_PATH = '/overlay'
+
+/**
+ * Overlays that draw something: the layers a story renders outside its root (a tooltip, a menu, a dialog in a
+ * portal). A hidden or empty container is not one.
+ */
+export function visibleOverlays(win: Window, overlays: Element[]): Element[] {
+  return overlays.filter(
+    (element) => !isHidden(win.getComputedStyle(element), element.getBoundingClientRect(), element),
+  )
+}
+
+/** Box of the story content together with its overlays, in page coordinates: the stage of the story frame. */
+export function stageRect(win: Window, root: Element, overlays: Element[]): DOMRect {
+  const rects = [root, ...visibleOverlays(win, overlays)]
+    .map((element) => element.getBoundingClientRect())
+    .filter((rect, index) => index === 0 || rect.width > 0 || rect.height > 0)
+  const left = Math.min(...rects.map((rect) => rect.left))
+  const top = Math.min(...rects.map((rect) => rect.top))
+  const right = Math.max(...rects.map((rect) => rect.right))
+  const bottom = Math.max(...rects.map((rect) => rect.bottom))
+  return new DOMRect(left, top, right - left, bottom - top)
+}
+
+/**
+ * Layer tree of the root with the given name; `signature` is the semantic classes of the root. With `overlays`
+ * (layers of the story outside its root) the tree is a stage: a frame the size of the content and the overlays
+ * together, the content as its first layer and every overlay on top at the place the browser put it.
+ */
+export function captureElement(win: Window, root: Element, name: string, overlays: Element[] = []): ICaptureResult {
   const assets: Record<string, string> = {}
-  const ctx: IWalkContext = { win, assets, brightness: 1, scale: 1, rotation: IDENTITY }
+  syncGeneratedClasses(win.document)
+  const shown = visibleOverlays(win, overlays)
+  const staged = shown.length > 0
+  const ctx: IWalkContext = {
+    win,
+    assets,
+    brightness: 1,
+    scale: 1,
+    rotation: IDENTITY,
+    rootPath: staged ? CONTENT_PATH : '',
+  }
   const parentRect = root.getBoundingClientRect()
-  let tree = visit(ctx, root, new DOMRect(parentRect.x, parentRect.y, 0, 0), '', name)
+  const stage = staged ? stageRect(win, root, shown) : parentRect
+  const origin = new DOMRect(stage.x, stage.y, 0, 0)
+  let tree = visit(ctx, root, origin, ctx.rootPath, staged ? 'Content' : name)
   if (!tree) throw new Error(`Root ${name} is invisible or empty`)
-  tree.box = { ...tree.box, x: 0, y: 0 }
+  if (!staged) tree.box = { ...tree.box, x: 0, y: 0 }
   // The variant root is always a frame: a component made of a single text (TruncatedText) is wrapped in a
   // hug-sized row.
   if (tree.type !== 'frame') {
-    const inner = { ...tree, path: '/0', name: tree.type === 'text' ? 'Label' : tree.name }
+    const inner = { ...tree, path: `${ctx.rootPath}/0`, name: tree.type === 'text' ? 'Label' : tree.name }
     tree = {
       type: 'frame',
-      path: '',
-      name,
+      path: ctx.rootPath,
+      name: staged ? 'Content' : name,
       box: tree.box,
       layout: { mode: 'row', gap: 0, padding: [0, 0, 0, 0], justify: 'min', align: 'center', wrap: false },
       sizing: { w: 'hug', h: 'hug' },
@@ -1067,7 +1191,30 @@ export function captureElement(win: Window, root: Element, name: string): ICaptu
   const childClasses = children.flatMap((child) =>
     child.type === 'frame' ? (child.classes ?? []).map((name) => `>${name}`) : [],
   )
-  return { tree, signature: [...signatureOf(root), ...childClasses], assets, stretched: isStretched(win, root) }
+  const signature = [...signatureOf(root), ...childClasses]
+  if (staged) {
+    const layers: TLayerNode[] = []
+    for (const [index, overlay] of shown.entries()) {
+      const node = visit({ ...ctx, rootPath: '' }, overlay, origin, `${OVERLAY_PATH}${index}`, null)
+      if (!node) continue
+      node.absolute = true
+      layers.push(node)
+    }
+    tree = {
+      type: 'frame',
+      path: '',
+      name,
+      box: { x: 0, y: 0, w: round(stage.width), h: round(stage.height) },
+      layout: { mode: 'none' },
+      sizing: { w: 'fixed', h: 'fixed' },
+      fills: [],
+      radius: { values: [0, 0, 0, 0] },
+      effects: [],
+      clip: false,
+      children: [tree, ...layers],
+    }
+  }
+  return { tree, signature, assets, stretched: isStretched(win, root) }
 }
 
 /** A root as wide as the parent's content area or the window: its width is set by the page. */

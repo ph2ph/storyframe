@@ -127,4 +127,65 @@ describe('theme validation', () => {
     expect(issues).toHaveLength(1)
     expect(issues[0]).toMatch(/^colors\.0\.light: /)
   })
+
+  it('with createTheme the colors MUI derives for its components become tokens', () => {
+    const plain = muiTheme({ light, dark })
+    expect(plain.colors.some((color) => color.id === 'palette.TableCell.border')).toBe(false)
+
+    const theme = muiTheme({ light, dark, createTheme })
+    expect(validateTheme(theme)).toEqual([])
+    const byId = new Map(theme.colors.map((color) => [color.id, color]))
+    // A computed value per mode, named as MUI names it under `theme.vars`.
+    expect(byId.get('palette.TableCell.border')).toMatchObject({
+      name: 'TableCell/border',
+      group: 'TableCell',
+      code: 'theme.vars.palette.TableCell.border',
+      description: 'MUI default of TableCell, derived from the palette',
+      text: false,
+    })
+    expect(byId.get('palette.TableCell.border')?.light).toMatch(/^rgb/)
+    expect(byId.get('palette.TableCell.border')?.dark).not.toBe(byId.get('palette.TableCell.border')?.light)
+    // A reference to the palette is resolved against the palette of the same mode.
+    expect(byId.get('palette.Alert.errorFilledBg')?.light).toBe(light.palette.error.main)
+    expect(byId.get('palette.Alert.errorFilledBg')?.dark).toBe(dark.palette.error.dark)
+    // What the outlined border and the field backdrops are an alpha of.
+    expect(byId.get('palette.common.onBackground')).toMatchObject({ light: '#000', dark: '#fff' })
+    // The paint role follows the key; a text color is offered to text.
+    expect(byId.get('palette.TableCell.border')?.priority).toHaveProperty('stroke')
+    expect(byId.get('palette.FilledInput.bg')?.priority).toHaveProperty('fill')
+    expect(byId.get('palette.Alert.errorColor')).toMatchObject({ text: true })
+    expect(byId.get('palette.Alert.errorColor')?.priority).toHaveProperty('text')
+    expect(byId.get('palette.SnackbarContent.color')).toMatchObject({ text: true })
+    // Channels are not colors, and every derived value parses as one.
+    expect(theme.colors.some((color) => color.id.endsWith('Channel'))).toBe(false)
+    expect(buildTokens(theme).warnings.filter((warning) => /^palette\.[A-Z]|common\.on/.test(warning))).toEqual([])
+    // The palette's own tokens stay as they were; only the derived ones depend on being used by a layer.
+    expect(byId.get('palette.primary.main')).toMatchObject({ code: 'theme.palette.primary.main', description: '' })
+    expect(byId.get('palette.primary.main')).not.toHaveProperty('optional')
+    expect(byId.get('palette.TableCell.border')).toMatchObject({ optional: true })
+  })
+
+  it('a component color the project palette sets itself is not replaced by the derived one', () => {
+    const own = createTheme({ palette: { TableCell: { border: '#123456' } } } as unknown as ThemeOptions)
+    const theme = muiTheme({ light: own, createTheme })
+    expect(theme.colors.find((color) => color.id === 'palette.TableCell.border')).toMatchObject({
+      light: '#123456',
+      code: 'theme.palette.TableCell.border',
+    })
+  })
+
+  it('renamed tokens carry their earlier paths through to the export tokens', () => {
+    const theme = muiTheme({
+      light,
+      dark,
+      renamedFrom: { 'palette.primary.main': 'palette.brand.main', 'typography.h1': ['typography.title'] },
+    })
+    expect(validateTheme(theme)).toEqual([])
+    const { tokens } = buildTokens(theme)
+    expect(tokens.colors.find((token) => token.id === 'palette.primary.main')?.renamedFrom).toEqual([
+      'palette.brand.main',
+    ])
+    expect(tokens.typography.find((token) => token.id === 'typography.h1')?.renamedFrom).toEqual(['typography.title'])
+    expect(tokens.colors.find((token) => token.id === 'palette.primary.light')).not.toHaveProperty('renamedFrom')
+  })
 })

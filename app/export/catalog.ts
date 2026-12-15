@@ -4,7 +4,7 @@
  * configuration file is read by `config.mjs`.
  */
 
-import type { IStoryframeConfig } from '../config.ts'
+import type { IStoryframeConfig, IStoryframeLiteralColor } from '../config.ts'
 import type { TRegistryEntry } from './registry.ts'
 
 export type TPageConfig = { id?: string; name: string; include: string[] }
@@ -20,6 +20,10 @@ export type TConfig = {
   skip: Record<string, string>
   components: TRegistryEntry[]
   unboundExceptions: Record<string, string>
+  literalColors: IStoryframeLiteralColor[]
+  /** Earlier ids of renamed sets by the id of today. */
+  renamedFrom: Record<string, string[]>
+  darkCopies: boolean
   layout: { maxWidth: number } | null
 }
 
@@ -42,6 +46,11 @@ export function normalizeConfig(raw: IStoryframeConfig = {}): TConfig {
     skip: raw.skip ?? {},
     components: raw.components ?? [],
     unboundExceptions: raw.unboundExceptions ?? {},
+    literalColors: raw.literalColors ?? [],
+    renamedFrom: Object.fromEntries(
+      Object.entries(raw.renamedFrom ?? {}).map(([id, earlier]) => [id, [earlier].flat()]),
+    ),
+    darkCopies: raw.darkCopies ?? false,
     // The layout is applied by the Figma plugin: without a value it uses its own default.
     layout: raw.layout ?? null,
   }

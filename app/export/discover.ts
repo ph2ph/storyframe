@@ -152,15 +152,18 @@ export function withoutValue<TEntry extends Pick<TRegistryEntry, 'axes' | 'state
 
 /**
  * Runs in the tab: the story root selector by the `<Prefix><Name>-root` class (one capitalized prefix: `Mui`
- * or the project's component prefix; `MuiOutlinedInput-root` does not fit `Input`), the first in the document;
- * otherwise the fallback.
+ * or the project's component prefix; `MuiOutlinedInput-root` does not fit `Input`), the first in the story;
+ * otherwise the first in the rest of the page, where a component that the story shows open is rendered
+ * through a portal (a dialog, a popper); otherwise the fallback.
  */
 export function findRootSelector(win: Window, id: string, fallback: string | null): string | null {
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = new RegExp(`^[A-Z][a-z0-9]*[A-Z]?${escaped}-root$`)
-  const scope = win.document.querySelector('#storybook-root') ?? win.document.body
-  for (const element of scope.querySelectorAll('*')) {
-    for (const token of element.classList) if (pattern.test(token)) return `.${token}`
+  const story = win.document.querySelector('#storybook-root')
+  for (const scope of story ? [story, win.document.body] : [win.document.body]) {
+    for (const element of scope.querySelectorAll('*')) {
+      for (const token of element.classList) if (pattern.test(token)) return `.${token}`
+    }
   }
   return fallback
 }

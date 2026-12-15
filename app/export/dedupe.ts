@@ -18,6 +18,8 @@ export interface IVariantAlias {
 export interface IDedupeVariant {
   variant: Record<string, string>
   tree: TLayerNode
+  /** The layers of the dark mode where they differ from `tree` (`IComponentVariant.darkTree`). */
+  darkTree?: TLayerNode
   signature: string[]
   stretched?: boolean
   aliases?: IVariantAlias[]

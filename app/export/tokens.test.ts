@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { IStoryframeTheme } from '../theme.ts'
-import { buildTokens, colorName, letterSpacingOf, lineHeightOf, parseGlow } from './tokens.ts'
+import { buildTokens, pruneOptionalColors, colorName, letterSpacingOf, lineHeightOf, parseGlow } from './tokens.ts'
 
 const SANS = '"Inter", system-ui, sans-serif'
 
@@ -154,5 +154,42 @@ describe('parseGlow', () => {
     expect(glows[1]).toMatchObject({ cx: 1, cy: 0, rx: 1.2 })
     expect(glows[1].stops[1].pos).toBe(0.7)
     expect(parseGlow(undefined)).toEqual([])
+  })
+
+  it('optional colors stay in the export only when a layer is bound to them, directly or with an opacity', () => {
+    const build = buildTokens({
+      fonts: [],
+      colors: [
+        { id: 'palette.primary.main', light: '#403e3c', dark: '#e3847e' },
+        { id: 'palette.TableCell.border', light: '#e6e6e6', dark: '#515151', optional: true },
+        { id: 'palette.common.onBackground', light: '#000', dark: '#fff', optional: true },
+        {
+          id: 'palette.Skeleton.bg',
+          light: 'rgba(64, 62, 60, 0.11)',
+          dark: 'rgba(252, 252, 252, 0.13)',
+          optional: true,
+        },
+      ],
+      numbers: [],
+      typography: [],
+      shadows: [],
+    })
+    expect([...build.optional]).toEqual([
+      'palette.TableCell.border',
+      'palette.common.onBackground',
+      'palette.Skeleton.bg',
+    ])
+    // A cell border is used as is, the outlined border is `onBackground` at 23 %, the skeleton is not shown.
+    const removed = pruneOptionalColors(
+      build.tokens,
+      build.optional,
+      new Set(['palette.TableCell.border', 'palette.common.onBackground@0.23']),
+    )
+    expect(removed).toBe(1)
+    expect(build.tokens.colors.map((token) => token.id)).toEqual([
+      'palette.primary.main',
+      'palette.TableCell.border',
+      'palette.common.onBackground',
+    ])
   })
 })

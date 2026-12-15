@@ -185,6 +185,41 @@ export function maskToSvg(markup: string, color: string, width: number, height: 
   return new XMLSerializer().serializeToString(root)
 }
 
+/**
+ * A box turned by a CSS transform, as a filled outline. A frame in the layer tree is always upright, so the
+ * corners of the box go through the matrix (`[a, b, c, d]`, around `origin` in the box's own coordinates) and
+ * become a polygon. `box` is the bounding box of the polygon relative to the unturned box: the square of a
+ * tooltip arrow turned by 45° reaches past its place, and the clipping parent leaves a triangle of it.
+ */
+export function rotatedBoxSvg(
+  width: number,
+  height: number,
+  [a, b, c, d]: [number, number, number, number],
+  origin: { x: number; y: number },
+  color: string,
+): { markup: string; box: { x: number; y: number; w: number; h: number } } {
+  const round = (value: number) => Math.round(value * 100) / 100
+  const corners = [
+    [0, 0],
+    [width, 0],
+    [width, height],
+    [0, height],
+  ].map(([x, y]) => {
+    const dx = x - origin.x
+    const dy = y - origin.y
+    return [origin.x + a * dx + c * dy, origin.y + b * dx + d * dy]
+  })
+  const left = Math.min(...corners.map(([x]) => x))
+  const top = Math.min(...corners.map(([, y]) => y))
+  const w = round(Math.max(...corners.map(([x]) => x)) - left)
+  const h = round(Math.max(...corners.map(([, y]) => y)) - top)
+  const points = corners.map(([x, y]) => `${round(x - left)},${round(y - top)}`).join(' ')
+  return {
+    markup: `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polygon points="${points}" fill="${color}"/></svg>`,
+    box: { x: round(left), y: round(top), w, h },
+  }
+}
+
 /** String hash for asset deduplication: FNV-1a, 32 bits, hexadecimal. */
 export function hashString(text: string): string {
   let hash = 0x811c9dc5

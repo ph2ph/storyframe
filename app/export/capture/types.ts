@@ -15,6 +15,26 @@ export const CONTENT_ROOT = '@content'
 
 export const SCHEMA_VERSION = 2
 
+/**
+ * Suffix of a dark copy of a component set. On a Figma plan without variable modes the plugin builds a second
+ * set for every component, bound to the dark variables; its id is the set id with this suffix (`Button@dark`).
+ * The folders of dark reference screenshots, of the dark emulation and of the dark snapshots from Figma carry
+ * the same suffix, so `storyframe compare` pairs them up.
+ */
+export const DARK_COPY = '@dark'
+
+/** Id of the dark copy of a component set. */
+export function darkCopyId(id: string): string {
+  return `${id}${DARK_COPY}`
+}
+
+/**
+ * Matte under dark screenshots, RGB 0-255: the browser reference is taken over it, and a snapshot from Figma
+ * with a transparent background is laid over it for the comparison. White would swallow the light text of the
+ * dark mode on both sides.
+ */
+export const DARK_MATTE = [22, 22, 22] as const
+
 /** Color in Figma units: channels and alpha 0–1. */
 export interface IRgba {
   r: number
@@ -23,8 +43,15 @@ export interface IRgba {
   a: number
 }
 
-/** Color reference: a palette token (`palette.…` path) or literals for both modes. */
-export type TColorRef = { token: string; opacity?: number } | { light: IRgba; dark: IRgba; approx?: boolean }
+/**
+ * Color reference: a palette token (`palette.…` path) or literals for both modes. `opacity` is the alpha of a
+ * semi-transparent use of an opaque token; `darkOpacity` is set when the dark mode takes a different one
+ * (`alpha(main, 0.08)` in the light mode and `alpha(main, 0.16)` in the dark one). Both exist only while the
+ * export is built: the written export refers to a derived token with the alpha in its values.
+ */
+export type TColorRef =
+  | { token: string; opacity?: number; darkOpacity?: number }
+  | { light: IRgba; dark: IRgba; approx?: boolean }
 
 export type TPaint =
   | { kind: 'solid'; color: TColorRef }
@@ -91,6 +118,13 @@ export interface IFrameNode extends ILayerBase {
   stroke?: IStroke
   radius: { values: [number, number, number, number]; token?: string }
   effects: TEffect[]
+  /**
+   * Shadow token of the theme (`IEffectToken.id`) whose shadows the frame carries in both modes: the plugin
+   * links the layer to the effect style instead of writing the shadows as its own. A frame that has a
+   * background blur besides the shadows names the token too, but stays with its own effects: a style in Figma
+   * replaces the whole effect list.
+   */
+  effectStyle?: string
   clip: boolean
   children: TLayerNode[]
 }
@@ -154,9 +188,17 @@ export interface IColorPriority {
   stroke?: number
 }
 
+/**
+ * Earlier ids of an entity that was renamed in the project. The plugin finds the entity in the file by one of
+ * them and moves it to the new id instead of creating a new one and deprecating the old: the Figma variable or
+ * component keeps its key, and the layers and instances in the mockups stay bound to it.
+ */
+type TRenamedFrom = string[]
+
 export interface IColorToken {
   /** Path in the theme: `palette.primary.main`. */
   id: string
+  renamedFrom?: TRenamedFrom
   /** Figma variable name: `primary/main`. */
   name: string
   light: IRgba
@@ -172,6 +214,7 @@ export interface IColorToken {
 
 export interface INumberToken {
   id: string
+  renamedFrom?: TRenamedFrom
   name: string
   value: number
   scope: 'radius' | 'gap'
@@ -183,6 +226,7 @@ export interface INumberToken {
 
 export interface ITypographyToken {
   id: string
+  renamedFrom?: TRenamedFrom
   name: string
   family: string
   weight: number
@@ -195,6 +239,7 @@ export interface ITypographyToken {
 
 export interface IEffectToken {
   id: string
+  renamedFrom?: TRenamedFrom
   name: string
   light: TEffect[]
   dark: TEffect[]
@@ -261,12 +306,20 @@ export interface ICollapsedValues {
 export interface IComponentVariant {
   variant: Record<string, string>
   tree: TLayerNode
+  /**
+   * The layers of the dark mode, when they differ from `tree` in more than color: a thicker border, another
+   * size, a layer that is there in one mode only. The dark copy of the set is built from it; without it, from
+   * `tree` with the dark values of the colors. Written when the configuration asks for dark copies.
+   */
+  darkTree?: TLayerNode
   /** Semantic classes of the root: the signature for finding instances in other trees. */
   signature: string[]
 }
 
 export interface IComponentExport {
   id: string
+  /** Earlier ids of the set: a renamed component keeps its sets and variants in the file. */
+  renamedFrom?: TRenamedFrom
   /** Set name in Figma with the catalog group: `Inputs/Button`. */
   name: string
   description: string
@@ -320,8 +373,21 @@ export interface IPageExport {
   sections: ISectionExport[]
 }
 
+/** A color pair left as a literal: no token of the theme has these values in both modes. */
+export interface IUnboundColor {
+  light: IRgba
+  dark: IRgba
+  count: number
+  /** The first few places, with layer paths. */
+  where: string[]
+  /** Every set and story the pair occurs in. */
+  owners?: string[]
+  /** The reason from the configuration, when it lets the pair stay a literal; without it the pair is undecided. */
+  allowed?: string
+}
+
 export interface IKitReport {
-  unboundColors: { light: IRgba; dark: IRgba; count: number; where: string[] }[]
+  unboundColors: IUnboundColor[]
   ambiguousColors: { light: IRgba; dark: IRgba; candidates: string[]; chosen: string }[]
   outOfMatrix: string[]
 }

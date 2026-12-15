@@ -167,20 +167,82 @@ export interface ILinearGradient {
  * `linear-gradient(90deg, c1 0%, c2 100%)` → angle and stops. Directions given as words (`to right`) are
  * converted to degrees; stops without a position are spread evenly. Other gradients give `null`.
  */
+/** Direction of a linear gradient from its first argument, in degrees; the argument is removed from `parts`. */
+function gradientAngle(parts: string[]): number {
+  const first = parts[0] ?? ''
+  if (/deg$/.test(first)) {
+    parts.shift()
+    return parseFloat(first)
+  }
+  if (first.startsWith('to ')) {
+    const sides: Record<string, number> = { 'to top': 0, 'to right': 90, 'to bottom': 180, 'to left': 270 }
+    parts.shift()
+    return sides[first] ?? 180
+  }
+  return 180
+}
+
+/** How many periods of a repeating gradient are unrolled; a finer hatch stays a warning. */
+const MAX_GRADIENT_REPEATS = 120
+
+/**
+ * `repeating-linear-gradient(45deg, c1, c1 6px, c2 6px, c2 7px)` → an ordinary linear gradient over a box of
+ * the given size with the period repeated along the whole gradient line. Figma has no repeating gradients, but
+ * a hatch is the same stops laid one period after another. Stop positions are `px` or `%` of the gradient
+ * line; a stop without a position takes the place between its neighbors, as in CSS. `null`: not such a
+ * gradient, a zero period, or a hatch finer than `MAX_GRADIENT_REPEATS` periods.
+ */
+export function parseRepeatingLinearGradient(
+  value: string | null | undefined,
+  width: number,
+  height: number,
+): ILinearGradient | null {
+  const match = /^repeating-linear-gradient\((.*)\)$/s.exec((value ?? '').trim())
+  if (!match || width <= 0 || height <= 0) return null
+  const parts = splitTopLevel(match[1])
+  const angle = gradientAngle(parts)
+  const radians = (angle * Math.PI) / 180
+  // Length of the CSS gradient line: the corners of the box get the first and the last color.
+  const length = Math.abs(width * Math.sin(radians)) + Math.abs(height * Math.cos(radians))
+  const stops = parts.map((part) => {
+    const tokens = splitTopLevel(part, ' ')
+    const last = tokens[tokens.length - 1] ?? ''
+    const placed = tokens.length > 1 && /(px|%)$/.test(last)
+    const color = parseColor(placed ? tokens.slice(0, -1).join(' ') : part.trim())
+    const at = !placed ? NaN : last.endsWith('%') ? (parseFloat(last) / 100) * length : parseFloat(last)
+    return { color, at }
+  })
+  if (stops.length < 2 || stops.some((stop) => stop.color === null) || length <= 0) return null
+  if (Number.isNaN(stops[0].at)) stops[0].at = 0
+  if (Number.isNaN(stops[stops.length - 1].at)) stops[stops.length - 1].at = length
+  for (let i = 1; i < stops.length - 1; i += 1) {
+    if (!Number.isNaN(stops[i].at)) continue
+    let next = i + 1
+    while (Number.isNaN(stops[next].at)) next += 1
+    const step = (stops[next].at - stops[i - 1].at) / (next - i + 1)
+    for (let j = i; j < next; j += 1) stops[j].at = stops[i - 1].at + step * (j - i + 1)
+  }
+  const start = stops[0].at
+  const period = stops[stops.length - 1].at - start
+  const repeats = Math.ceil((length - start) / period)
+  if (!(period > 0) || repeats > MAX_GRADIENT_REPEATS) return null
+  const unrolled: ILinearGradient['stops'] = []
+  for (let k = 0; k < repeats; k += 1) {
+    for (const stop of stops) {
+      const pos = (stop.at + k * period) / length
+      // The last period ends at the end of the line: Figma clamps the stops to the unit range.
+      unrolled.push({ pos: Math.min(1, Math.max(0, Math.round(pos * 10000) / 10000)), color: stop.color as IRgba })
+      if (pos >= 1) return { angle, stops: unrolled }
+    }
+  }
+  return { angle, stops: unrolled }
+}
+
 export function parseLinearGradient(value: string | null | undefined): ILinearGradient | null {
   const match = /^linear-gradient\((.*)\)$/s.exec((value ?? '').trim())
   if (!match) return null
   const parts = splitTopLevel(match[1])
-  let angle = 180
-  const first = parts[0] ?? ''
-  if (/deg$/.test(first)) {
-    angle = parseFloat(first)
-    parts.shift()
-  } else if (first.startsWith('to ')) {
-    const sides: Record<string, number> = { 'to top': 0, 'to right': 90, 'to bottom': 180, 'to left': 270 }
-    angle = sides[first] ?? 180
-    parts.shift()
-  }
+  const angle = gradientAngle(parts)
   const stops = parts.map((part) => {
     const tokens = splitTopLevel(part, ' ')
     const color = parseColor(tokens[0]) ?? parseColor(tokens.slice(0, -1).join(' '))

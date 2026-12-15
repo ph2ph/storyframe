@@ -38,6 +38,13 @@ export interface IStoryframeComponent {
   stateArgs?: Partial<Record<TStoryframeState, Record<string, unknown>>>
 }
 
+/** A color pair that stays a literal in the export, and why. */
+export interface IStoryframeLiteralColor {
+  light: string
+  dark?: string
+  reason: string
+}
+
 /** Figma page: catalog sections by story title prefixes. */
 export interface IStoryframePage {
   /** Page id in the file: the plugin finds the page by it on the next run. Defaults to `name`. */
@@ -64,8 +71,30 @@ export interface IStoryframeConfig {
   /** Components that do not become sets: name → reason. */
   skip?: Record<string, string>
   components?: IStoryframeComponent[]
-  /** Sets allowed to have colors not bound to tokens: id → reason. */
+  /**
+   * Sets and stories allowed to have colors not bound to tokens: set id or story id → reason. A story whose
+   * whole point is fixed colors (palette swatches of one mode) is named here by its Storybook id.
+   */
   unboundExceptions?: Record<string, string>
+  /**
+   * Color pairs allowed to stay literals wherever they occur, with the reason: values the theme computes
+   * without a token (`darken(main, 0.1)` of a hover border). The values are CSS colors of the light and the
+   * dark mode; without `dark`, the same in both. When the theme changes, the pair no longer matches, and the
+   * color comes back to the report as undecided.
+   */
+  literalColors?: IStoryframeLiteralColor[]
+  /**
+   * Renamed sets: the set id of today → the ids it had before. The plugin moves the set in the file to the new
+   * id instead of building a new one and deprecating the old, so the instances in the mockups keep their
+   * component. An entry can be removed once every file was updated with an export that carried it.
+   */
+  renamedFrom?: Record<string, string | string[]>
+  /**
+   * The Figma file has no variable modes (a plan with one mode per collection), and the plugin builds a dark
+   * copy of every component set there. The export then keeps the layers of the dark mode for the variants where
+   * they differ from the light ones in more than color, so the copy has the sizes of the dark theme.
+   */
+  darkCopies?: boolean
   /** File layout: the largest folder width on a page (by default the plugin takes 1980). */
   layout?: { maxWidth: number }
 }

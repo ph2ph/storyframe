@@ -13,6 +13,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
+import { DARK_COPY, DARK_MATTE } from './capture/types.ts'
 import { loadProject } from './paths.ts'
 import { decodePng, encodePng, type IRgbaImage } from './png.ts'
 
@@ -26,14 +27,27 @@ async function listPngs(root: string, prefix = ''): Promise<string[]> {
   return result
 }
 
-/** A pixel over white: the Figma export has a transparent background, the browser screenshot a white one. */
-function overWhite(data: Uint8Array, index: number) {
+/** Color under both images of a pair, RGB 0-255. */
+export type TMatte = readonly [number, number, number]
+
+const WHITE: TMatte = [255, 255, 255]
+
+/**
+ * A pixel over the matte: the Figma export has a transparent background, the browser screenshot an opaque one
+ * of the matte color. White for the light mode, `DARK_MATTE` for the dark copies of the sets.
+ */
+function over(data: Uint8Array, index: number, matte: TMatte) {
   const alpha = data[index + 3] / 255
   return [
-    Math.round(data[index] * alpha + 255 * (1 - alpha)),
-    Math.round(data[index + 1] * alpha + 255 * (1 - alpha)),
-    Math.round(data[index + 2] * alpha + 255 * (1 - alpha)),
+    Math.round(data[index] * alpha + matte[0] * (1 - alpha)),
+    Math.round(data[index + 1] * alpha + matte[1] * (1 - alpha)),
+    Math.round(data[index + 2] * alpha + matte[2] * (1 - alpha)),
   ]
+}
+
+/** Matte of a pair by its folder: screenshots of dark copies (`<set>@dark/…`) are taken over the dark one. */
+export function matteOf(relative: string): TMatte {
+  return relative.split(/[\\/]/)[0].endsWith(DARK_COPY) ? DARK_MATTE : WHITE
 }
 
 export interface IImageComparison {
@@ -45,7 +59,12 @@ export interface IImageComparison {
 /**
  * `mismatch` is the share of intersection pixels that differ by more than the threshold in any channel.
  */
-export function compareImages(reference: IRgbaImage, candidate: IRgbaImage, threshold = 24): IImageComparison {
+export function compareImages(
+  reference: IRgbaImage,
+  candidate: IRgbaImage,
+  threshold = 24,
+  matte: TMatte = WHITE,
+): IImageComparison {
   const width = Math.max(reference.width, candidate.width)
   const height = Math.max(reference.height, candidate.height)
   const common = {
@@ -62,13 +81,14 @@ export function compareImages(reference: IRgbaImage, candidate: IRgbaImage, thre
         diff.set([255, 230, 0, 255], to)
         continue
       }
-      const a = overWhite(reference.data, (y * reference.width + x) * 4)
-      const b = overWhite(candidate.data, (y * candidate.width + x) * 4)
+      const a = over(reference.data, (y * reference.width + x) * 4, matte)
+      const b = over(candidate.data, (y * candidate.width + x) * 4, matte)
       const delta = Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]))
       if (delta > threshold) {
         differing += 1
         diff.set([220, 30, 30, 255], to)
       } else {
+        // A matching pixel is a pale trace of the reference: on white, a quarter of its darkness.
         const grey = Math.round(255 - (255 - a[0]) * 0.25)
         diff.set([grey, grey, grey, 255], to)
       }
@@ -82,23 +102,28 @@ export function compareImages(reference: IRgbaImage, candidate: IRgbaImage, thre
   }
 }
 
-/** Three images side by side: reference, Figma, difference; all over white, height by the tallest. */
-export function triptych(reference: IRgbaImage, candidate: IRgbaImage, diff: IRgbaImage): IRgbaImage {
+/** Three images side by side: reference, Figma, difference; the first two over the matte, height by the tallest. */
+export function triptych(
+  reference: IRgbaImage,
+  candidate: IRgbaImage,
+  diff: IRgbaImage,
+  matte: TMatte = WHITE,
+): IRgbaImage {
   const gap = 8
   const height = Math.max(reference.height, candidate.height, diff.height)
   const width = reference.width + candidate.width + diff.width + gap * 2
   const data = new Uint8Array(width * height * 4).fill(255)
-  const blit = (image: IRgbaImage, left: number) => {
+  const blit = (image: IRgbaImage, left: number, under: TMatte) => {
     for (let y = 0; y < image.height; y += 1) {
       for (let x = 0; x < image.width; x += 1) {
-        const [r, g, b] = overWhite(image.data, (y * image.width + x) * 4)
+        const [r, g, b] = over(image.data, (y * image.width + x) * 4, under)
         data.set([r, g, b, 255], (y * width + left + x) * 4)
       }
     }
   }
-  blit(reference, 0)
-  blit(candidate, reference.width + gap)
-  blit(diff, reference.width + candidate.width + gap * 2)
+  blit(reference, 0, matte)
+  blit(candidate, reference.width + gap, matte)
+  blit(diff, reference.width + candidate.width + gap * 2, WHITE)
   return { width, height, data }
 }
 
@@ -154,12 +179,13 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
     }
     const reference = decodePng(referenceBuffer)
     const candidate = decodePng(candidateBuffer)
-    const { mismatch, sizeDelta, diff } = compareImages(reference, candidate, threshold)
+    const matte = matteOf(relative)
+    const { mismatch, sizeDelta, diff } = compareImages(reference, candidate, threshold, matte)
     rows.push({ relative, mismatch, sizeDelta })
     if (mismatch > 0.01 || Math.abs(sizeDelta[0]) > 2 || Math.abs(sizeDelta[1]) > 2) {
       const target = path.join(values.out, relative)
       await mkdir(path.dirname(target), { recursive: true })
-      await writeFile(target, encodePng(triptych(reference, candidate, diff)))
+      await writeFile(target, encodePng(triptych(reference, candidate, diff, matte)))
     }
   }
   rows.sort((a, b) => b.mismatch - a.mismatch)

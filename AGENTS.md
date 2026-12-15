@@ -48,8 +48,9 @@ the workflow file `publish.yml` and allows `npm publish`; renaming the workflow 
   in valibot. The capture entry for esbuild follows the extension of the running file: `.ts` from the sources,
   `.js` from `dist/`.
 - `app/export/dataset.ts`: the export orchestrator, that is the plan (`plan.ts`, `discover.ts`, `matrix.ts`),
-  capture (`capture.ts`), combining of modes and binding to tokens (`merge.ts`, `colorMatch.ts`), merging of
-  indistinguishable variants (`dedupe.ts`), instances (`signatures.ts`), invariants (`invariants.ts`).
+  capture (`capture.ts`), combining of modes and binding to tokens (`merge.ts`, `colorMatch.ts`), tokens with
+  alpha (`alphaTokens.ts`), merging of indistinguishable variants (`dedupe.ts`), instances (`signatures.ts`),
+  the report of literal colors (`collectUnbound`), invariants (`invariants.ts`).
 - `app/storybook`: the Variants block and the docs page; the matrices are built by `app/export/docsMatrix.ts`
   by the same rules as the export.
 

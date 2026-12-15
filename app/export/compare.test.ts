@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { compareImages, triptych } from './compare.ts'
+import { DARK_MATTE } from './capture/types.ts'
+import { compareImages, matteOf, triptych } from './compare.ts'
 import type { IRgbaImage } from './png.ts'
 
 const image = (width: number, height: number, rgba: number[]): IRgbaImage => ({
@@ -25,5 +26,18 @@ describe('screenshot comparison', () => {
     const reference = image(2, 2, [255, 255, 255, 255])
     const candidate = image(2, 2, [0, 0, 0, 0])
     expect(compareImages(reference, candidate).mismatch).toBe(0)
+  })
+
+  it('a dark copy is compared over the dark matte: a transparent snapshot against an opaque reference', () => {
+    expect(matteOf('Button/Variant=text.png')).toEqual([255, 255, 255])
+    expect(matteOf('Button@dark/Variant=text.png')).toEqual(DARK_MATTE)
+    expect(matteOf('stories/button--sizes.png')).toEqual([255, 255, 255])
+    // The browser reference of the dark mode is opaque matte, the Figma snapshot is transparent there.
+    const [r, g, b] = DARK_MATTE
+    const reference = { width: 1, height: 1, data: new Uint8Array([r, g, b, 255]) }
+    const snapshot = { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 0]) }
+    expect(compareImages(reference, snapshot, 24, DARK_MATTE).mismatch).toBe(0)
+    // Over white the same pair would differ in every pixel.
+    expect(compareImages(reference, snapshot).mismatch).toBe(1)
   })
 })

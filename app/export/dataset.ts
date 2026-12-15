@@ -5,25 +5,30 @@
  * indistinguishable variants, invariants, writing `kit.json`, `kit.zip` and `index.json` to the export folder
  * (`<storybook>/figma-data` by default).
  *
- *   storyframe export [--only <title substring or id>] [--tabs 4] [--shots [directory]]
+ *   storyframe export [--only <title substring or id>] [--tabs 4] [--shots <directory>] [--dark]
  */
 
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
+import type { IStoryframeLiteralColor } from '../config.ts'
 import { createReport, printReport, type IReport } from '../lib/report.ts'
 import { deriveAlphaTokens } from './alphaTokens.ts'
 import { createCaptureSession } from './capture.ts'
+import { parseColor } from './capture/css.ts'
 import {
   CONTENT_ROOT,
+  darkCopyId,
   SCHEMA_VERSION,
   type IComponentAxis,
   type IComponentExport,
   type IKitBundle,
   type IKitReport,
   type IKitTokens,
+  type IRgba,
   type IStoryExport,
+  type IUnboundColor,
   type TColorRef,
   type TLayerNode,
 } from './capture/types.ts'
@@ -39,7 +44,7 @@ import { buildPages, planJobs, type TIndexStory, type TPlannedComponent, type TP
 import type { TArgTypes, TAxis, TRegistryEntry } from './registry.ts'
 import { buildSignatureIndex, replaceInstances } from './signatures.ts'
 import { loadTheme } from './theme.ts'
-import { buildTokens } from './tokens.ts'
+import { buildTokens, pruneOptionalColors } from './tokens.ts'
 import { createZip } from './zip.ts'
 
 /** A Storybook index entry (`index.json`): the fields the export reads. */
@@ -64,6 +69,10 @@ interface IExportContext {
   storyUrl: (storyId: string) => string
   storybook: string
   shots: string | null
+  /** Take dark references of component sets too, for the dark copies of the sets (`--dark`). */
+  darkShots: boolean
+  /** Keep the layers of the dark mode where they differ from the light ones (`darkCopies` of the configuration). */
+  darkCopies: boolean
 }
 
 interface IExportResults {
@@ -139,10 +148,12 @@ async function renameShots(
   removed: string[],
 ): Promise<void> {
   if (!context.shots) return
-  const dir = path.join(context.shots, folder)
-  const file = (key: string): string => path.join(dir, `${key.replaceAll('/', '-')}.png`)
-  for (const key of removed) await rm(file(key), { force: true })
-  for (const [from, to] of renames) if (from !== to) await rename(file(from), file(to)).catch(() => {})
+  for (const name of context.darkShots ? [folder, darkCopyId(folder)] : [folder]) {
+    const dir = path.join(context.shots, name)
+    const file = (key: string): string => path.join(dir, `${key.replaceAll('/', '-')}.png`)
+    for (const key of removed) await rm(file(key), { force: true })
+    for (const [from, to] of renames) if (from !== to) await rename(file(from), file(to)).catch(() => {})
+  }
 }
 
 /**
@@ -169,7 +180,14 @@ async function exportComponent(
     ;({ axes, samples } = buildMatrix({ ...(entry.auto ? viableAxes(resolved, argTypes) : resolved), root }, argTypes))
     for (const problem of checkMatrix(entry, samples)) context.report.violation(problem)
     try {
-      captured = await session.shoot({ storyId: entry.storyId, root, name: entry.id, samples, slotIndex })
+      captured = await session.shoot({
+        storyId: entry.storyId,
+        root,
+        name: entry.id,
+        samples,
+        slotIndex,
+        darkShots: context.darkShots,
+      })
       break
     } catch (error) {
       // The story of a discovered component set may fail on a single value (`multiple` without an array, a
@@ -200,6 +218,8 @@ async function exportComponent(
       `${entry.id} ${sample.key}`,
       shot.light.tree,
       shot.dark.tree,
+      undefined,
+      context.tokens.effects,
     )
     bindRadii(tree, context.tokens.numbers)
     const variant: IDedupeVariant = {
@@ -207,6 +227,24 @@ async function exportComponent(
       tree,
       signature: shot.light.signature,
       stretched: shot.light.stretched,
+    }
+    if (context.darkCopies) {
+      // The same merge with the dark tree first: its layers and sizes, the same color pairs. The report of the
+      // first merge already has every color, so this one writes into a report nobody reads.
+      const darkTree = mergeTrees(
+        context.pairIndex,
+        createMergeReport(),
+        `${entry.id} ${sample.key}`,
+        shot.dark.tree,
+        shot.light.tree,
+        { group: undefined, darkGeometry: true },
+        context.tokens.effects,
+      )
+      bindRadii(darkTree, context.tokens.numbers)
+      if (JSON.stringify(darkTree) !== JSON.stringify(tree)) {
+        variant.darkTree = darkTree
+        Object.assign(context.assets, shot.dark.assets)
+      }
     }
     keys.set(variant, sample.key)
     variants.push(variant)
@@ -268,7 +306,15 @@ async function exportStory(
   const shot = captured[sample.key]
   if (!shot?.light || !shot?.dark) throw new Error('no shot')
   Object.assign(context.assets, shot.light.assets)
-  const tree = mergeTrees(context.pairIndex, context.merge, story.id, shot.light.tree, shot.dark.tree)
+  const tree = mergeTrees(
+    context.pairIndex,
+    context.merge,
+    story.id,
+    shot.light.tree,
+    shot.dark.tree,
+    undefined,
+    context.tokens.effects,
+  )
   bindRadii(tree, context.tokens.numbers)
   return { id: story.id, name: story.name, storyUrl: context.storyUrl(story.id), tree }
 }
@@ -360,6 +406,22 @@ function linkInstances(components: TBuiltComponent[], stories: IStoryExport[], r
     }
     component.dependsOn = [...dependsOn]
   }
+  // A dark tree is compared with the dark trees of the sets: a nested component with the sizes of the dark
+  // mode is an instance of the dark copy. What stays as layers there was already reported for the light trees.
+  if (components.some((component) => component.variants.some((variant) => variant.darkTree))) {
+    const darkIndex = buildSignatureIndex(
+      components.map((component) => ({
+        ...component,
+        variants: component.variants.map((variant) => ({ ...variant, tree: variant.darkTree ?? variant.tree })),
+      })),
+    )
+    for (const component of components) {
+      for (const variant of component.variants) {
+        if (!variant.darkTree) continue
+        variant.darkTree = replaceInstances(variant.darkTree, darkIndex, { selfId: component.id }).tree
+      }
+    }
+  }
   for (const story of stories) {
     const result = replaceInstances(story.tree, index, { where: story.id })
     story.tree = result.tree
@@ -385,13 +447,19 @@ function linkInstances(components: TBuiltComponent[], stories: IStoryExport[], r
   return outOfMatrix
 }
 
+/** Every tree of the export: the variants with their dark trees, and the stories. */
 function allTrees(components: TBuiltComponent[], stories: IStoryExport[]): { where: string; tree: TLayerNode }[] {
   return [
     ...components.flatMap((component) =>
-      component.variants.map((variant) => ({
-        where: `${component.id} ${variantLabel(variant.variant)}`,
-        tree: variant.tree,
-      })),
+      component.variants.flatMap((variant) => {
+        const where = `${component.id} ${variantLabel(variant.variant)}`
+        return variant.darkTree
+          ? [
+              { where, tree: variant.tree },
+              { where: `${where} (dark)`, tree: variant.darkTree },
+            ]
+          : [{ where, tree: variant.tree }]
+      }),
     ),
     ...stories.map((story) => ({ where: story.id, tree: story.tree })),
   ]
@@ -405,32 +473,125 @@ function pruneAssets(assets: Record<string, string>, components: TBuiltComponent
   for (const key of Object.keys(assets)) if (!used.has(key)) delete assets[key]
 }
 
-/** Color literals in the final trees (after the replacement with instances), grouped by value. */
-function collectUnbound(components: TBuiltComponent[], stories: IStoryExport[]): IKitReport['unboundColors'] {
-  const found = new Map<string, IKitReport['unboundColors'][number]>()
-  const note = (ref: TColorRef | undefined, where: string): void => {
-    if (!ref || 'token' in ref || ref.approx) return
-    const key = `${JSON.stringify(ref.light)}|${JSON.stringify(ref.dark)}`
-    const entry = found.get(key) ?? { light: ref.light, dark: ref.dark, count: 0, where: [] }
-    entry.count += 1
-    if (entry.where.length < 5 && !entry.where.includes(where)) entry.where.push(where)
-    found.set(key, entry)
+/** Ids of the color tokens the layers of the export are bound to. */
+function usedColorTokens(components: TBuiltComponent[], stories: IStoryExport[]): Set<string> {
+  const used = new Set<string>()
+  const note = (ref: TColorRef | undefined): void => {
+    if (ref && 'token' in ref) used.add(ref.token)
   }
-  for (const { where, tree } of allTrees(components, stories)) {
+  for (const { tree } of allTrees(components, stories)) {
     for (const node of walkTree(tree)) {
-      const at = `${where}${node.path ? ` ${node.path}` : ''}`
-      if (node.type === 'text' || node.type === 'svg') note(node.color, at)
-      if (node.type === 'text') note(node.decorationColor, at)
+      if (node.type === 'text' || node.type === 'svg') note(node.color)
+      if (node.type === 'text') note(node.decorationColor)
       if (node.type !== 'frame') continue
       for (const paint of node.fills) {
-        if (paint.kind === 'solid') note(paint.color, at)
-        else for (const stop of paint.stops) note(stop.color, at)
+        if (paint.kind === 'solid') note(paint.color)
+        else for (const stop of paint.stops) note(stop.color)
       }
-      if (node.stroke) note(node.stroke.color, at)
-      for (const effect of node.effects) if (effect.type !== 'backgroundBlur') note(effect.color, at)
+      if (node.stroke) {
+        note(node.stroke.color)
+        for (const stop of node.stroke.paint?.stops ?? []) note(stop.color)
+      }
+      for (const effect of node.effects) if (effect.type !== 'backgroundBlur') note(effect.color)
     }
   }
-  return [...found.values()]
+  return used
+}
+
+/** What the configuration says about literal colors: sets and stories with a reason, and pairs with a reason. */
+export interface ILiteralRules {
+  exceptions: Record<string, string>
+  literalColors: IStoryframeLiteralColor[]
+}
+
+/** A configuration pair as colors; `reason` is kept, a value that is not a color drops the pair. */
+function parseLiteralColors(rules: ILiteralRules): { light: IRgba; dark: IRgba; reason: string; used: boolean }[] {
+  return rules.literalColors.flatMap((entry) => {
+    const light = parseColor(entry.light)
+    const dark = parseColor(entry.dark ?? entry.light)
+    return light && dark ? [{ light, dark, reason: entry.reason, used: false }] : []
+  })
+}
+
+/** The same color within the rounding of an 8-bit channel and of the alpha in the hundredths. */
+function nearColor(a: IRgba, b: IRgba): boolean {
+  return (
+    Math.abs(a.r - b.r) <= 0.002 &&
+    Math.abs(a.g - b.g) <= 0.002 &&
+    Math.abs(a.b - b.b) <= 0.002 &&
+    Math.abs(a.a - b.a) <= 0.005
+  )
+}
+
+/**
+ * Color literals in the final trees (after the replacement with instances), grouped by value. A pair the
+ * configuration lets stay a literal carries the reason in `allowed`: it is named in `literalColors`, or every
+ * set and story it occurs in is in `unboundExceptions`. `stale` lists the configuration pairs that matched
+ * nothing.
+ */
+export function collectUnbound(
+  components: Pick<TBuiltComponent, 'id' | 'variants'>[],
+  stories: Pick<IStoryExport, 'id' | 'tree'>[],
+  rules: ILiteralRules = { exceptions: {}, literalColors: [] },
+): { colors: IUnboundColor[]; stale: string[] } {
+  const found = new Map<string, IUnboundColor & { owners: string[] }>()
+  const note = (ref: TColorRef | undefined, where: string, owner: string): void => {
+    if (!ref || 'token' in ref || ref.approx) return
+    const key = `${JSON.stringify(ref.light)}|${JSON.stringify(ref.dark)}`
+    const entry = found.get(key) ?? { light: ref.light, dark: ref.dark, count: 0, where: [], owners: [] }
+    entry.count += 1
+    if (entry.where.length < 5 && !entry.where.includes(where)) entry.where.push(where)
+    if (!entry.owners.includes(owner)) entry.owners.push(owner)
+    found.set(key, entry)
+  }
+  const trees = [
+    ...components.flatMap((component) =>
+      component.variants.flatMap((variant) => {
+        const where = `${component.id} ${variantLabel(variant.variant)}`
+        return [
+          { owner: component.id, where, tree: variant.tree },
+          ...(variant.darkTree ? [{ owner: component.id, where: `${where} (dark)`, tree: variant.darkTree }] : []),
+        ]
+      }),
+    ),
+    ...stories.map((story) => ({ owner: story.id, where: story.id, tree: story.tree })),
+  ]
+  for (const { owner, where, tree } of trees) {
+    for (const node of walkTree(tree)) {
+      const at = `${where}${node.path ? ` ${node.path}` : ''}`
+      if (node.type === 'text' || node.type === 'svg') note(node.color, at, owner)
+      if (node.type === 'text') note(node.decorationColor, at, owner)
+      if (node.type !== 'frame') continue
+      for (const paint of node.fills) {
+        if (paint.kind === 'solid') note(paint.color, at, owner)
+        else for (const stop of paint.stops) note(stop.color, at, owner)
+      }
+      if (node.stroke) note(node.stroke.color, at, owner)
+      // The shadows of a theme shadow token live in its effect style: their colors are not unbound literals.
+      if (node.effectStyle) continue
+      for (const effect of node.effects) if (effect.type !== 'backgroundBlur') note(effect.color, at, owner)
+    }
+  }
+  const pairs = parseLiteralColors(rules)
+  const colors = [...found.values()].map((entry): IUnboundColor => {
+    const pair = pairs.find(
+      (candidate) => nearColor(candidate.light, entry.light) && nearColor(candidate.dark, entry.dark),
+    )
+    if (pair) pair.used = true
+    const reasons = entry.owners.map((owner) => rules.exceptions[owner])
+    const allowed = pair?.reason ?? (reasons.every(Boolean) ? [...new Set(reasons)].join('; ') : undefined)
+    return allowed === undefined ? entry : { ...entry, allowed }
+  })
+  const hex = (color: IRgba): string =>
+    `#${[color.r, color.g, color.b]
+      .map((value) =>
+        Math.round(value * 255)
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('')}${color.a < 1 ? ` at ${Math.round(color.a * 100)} %` : ''}`
+  const stale = pairs.filter((pair) => !pair.used).map((pair) => `${hex(pair.light)} / ${hex(pair.dark)}`)
+  return { colors, stale }
 }
 
 function toReport(merge: IMergeReport): IKitReport {
@@ -459,7 +620,12 @@ function sortedRecord(record: Record<string, string>): Record<string, string> {
 export async function main(argv = process.argv.slice(2), root = process.cwd()): Promise<number> {
   const { values } = parseArgs({
     args: argv,
-    options: { only: { type: 'string' }, tabs: { type: 'string', default: '4' }, shots: { type: 'string' } },
+    options: {
+      only: { type: 'string' },
+      tabs: { type: 'string', default: '4' },
+      shots: { type: 'string' },
+      dark: { type: 'boolean', default: false },
+    },
   })
   const report = createReport()
   const { config, paths } = await loadProject(root)
@@ -476,7 +642,7 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
     name: string
     version: string
   }
-  const { tokens, fonts, warnings } = buildTokens(await loadTheme(root, config.theme))
+  const { tokens, fonts, warnings, optional } = buildTokens(await loadTheme(root, config.theme))
   for (const warning of warnings) report.warning(warning)
 
   const index = JSON.parse(await readFile(indexFile, 'utf8')) as { entries: Record<string, TIndexEntry> }
@@ -492,7 +658,10 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
   if (shots && !values.only) await rm(shots, { recursive: true, force: true })
   if (shots && values.only) {
     for (const planned of plan) {
-      for (const entry of planned.components) await rm(path.join(shots, entry.id), { recursive: true, force: true })
+      for (const entry of planned.components) {
+        await rm(path.join(shots, entry.id), { recursive: true, force: true })
+        await rm(path.join(shots, darkCopyId(entry.id)), { recursive: true, force: true })
+      }
     }
   }
   const context: IExportContext = {
@@ -508,6 +677,8 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
     // Reference PNGs of stories for the comparison with Figma (`storyframe compare`); without the flag the
     // capture does not make them.
     shots,
+    darkShots: shots !== null && values.dark,
+    darkCopies: config.darkCopies,
   }
   const started = Date.now()
   const tabs = Math.max(1, parseInt(values.tabs, 10) || 4)
@@ -522,6 +693,10 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
   const stories = pages
     .flatMap((page) => page.sections.flatMap((section) => section.items.flatMap((item) => item.stories)))
     .map((id) => results.stories.get(id)!)
+  for (const component of components) {
+    const earlier = config.renamedFrom[component.id]
+    if (earlier) component.renamedFrom = earlier
+  }
   const outOfMatrix = linkInstances(components, stories, report)
   // The merged twins and the stretched root flag were needed only by the merging and the instance search.
   for (const component of components) {
@@ -533,7 +708,18 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
   pruneAssets(context.assets, components, stories)
   const alphaTokens = deriveAlphaTokens({ tokens, components, stories })
   process.stderr.write(`Tokens with alpha: ${alphaTokens.length}\n`)
+  const unused = pruneOptionalColors(tokens, optional, usedColorTokens(components, stories))
+  if (unused > 0) process.stderr.write(`Optional color tokens without a layer, left out: ${unused}\n`)
 
+  const literals = collectUnbound(components, stories, {
+    exceptions: config.unboundExceptions,
+    literalColors: config.literalColors,
+  })
+  // A partial export does not see the whole catalog: a pair missing from it is not stale.
+  if (!values.only) {
+    for (const pair of literals.stale)
+      report.warning(`literalColors: ${pair} is not in the export any more, the entry can be removed`)
+  }
   const bundle: IKitBundle = {
     schema: SCHEMA_VERSION,
     kit: { name: packageJson.name, version: packageJson.version },
@@ -545,7 +731,7 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
     stories,
     pages,
     ...(config.layout ? { layout: config.layout } : {}),
-    report: { ...toReport(context.merge), unboundColors: collectUnbound(components, stories), outOfMatrix },
+    report: { ...toReport(context.merge), unboundColors: literals.colors, outOfMatrix },
   }
   // No indentation: the bundle is three times smaller, and it is read by the Figma plugin and the tests.
   const json = `${JSON.stringify(bundle)}\n`
@@ -583,8 +769,11 @@ export async function main(argv = process.argv.slice(2), root = process.cwd()): 
   process.stderr.write(
     `Export: ${tokens.colors.length} colors, ${tokens.typography.length} text styles, ${pages.length} pages, ${components.length} sets, ${variants} variants (values merged: ${collapsed}), ${stories.length} stories as frames, ${Object.keys(context.assets).length} SVG; kit.json ${Buffer.byteLength(json)} bytes, kit.zip ${zip.length} bytes\n`,
   )
-  const unbound = bundle.report.unboundColors.sort((a, b) => b.count - a.count).slice(0, 10)
-  for (const entry of unbound) {
+  const undecided = bundle.report.unboundColors.filter((entry) => !entry.allowed).sort((a, b) => b.count - a.count)
+  process.stderr.write(
+    `Literal colors: ${bundle.report.unboundColors.length} pairs, ${bundle.report.unboundColors.length - undecided.length} allowed by the configuration, ${undecided.length} undecided\n`,
+  )
+  for (const entry of undecided.slice(0, 10)) {
     process.stderr.write(
       `  unbound ×${entry.count}: ${JSON.stringify(entry.light)} / ${JSON.stringify(entry.dark)} - ${entry.where.join('; ')}\n`,
     )

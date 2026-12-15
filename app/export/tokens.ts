@@ -21,6 +21,8 @@ export interface ITokensBuild {
   tokens: IKitTokens & { canvas: NonNullable<IKitTokens['canvas']> }
   fonts: IStoryframeFont[]
   warnings: string[]
+  /** Ids of the color tokens that enter the export only when a layer is bound to them. */
+  optional: Set<string>
 }
 
 /** Figma variable name from the token path: dots are group levels (`tone.red.bg` → `tone/red/bg`). */
@@ -100,6 +102,7 @@ export function buildTokens(theme: IStoryframeTheme): ITokensBuild {
   const warnings: string[] = []
 
   const colors: IColorToken[] = []
+  const optional = new Set<string>()
   for (const color of theme.colors) {
     // No dark value means one value for both modes; `null` means the color is not set in that mode.
     const lightCss = color.light
@@ -114,6 +117,7 @@ export function buildTokens(theme: IStoryframeTheme): ITokensBuild {
     if (!light || !dark) {
       description = `${description} Set in ${light ? 'light' : 'dark'} mode only.`.trim()
     }
+    if (color.optional) optional.add(color.id)
     colors.push({
       id: color.id,
       name: color.name ?? colorName(color.id),
@@ -121,7 +125,13 @@ export function buildTokens(theme: IStoryframeTheme): ITokensBuild {
       light: (light ?? dark) as IRgba,
       dark: (dark ?? light) as IRgba,
       description,
-      ...given({ code: color.code, group: color.group, priority: color.priority, text: color.text }),
+      ...given({
+        code: color.code,
+        group: color.group,
+        priority: color.priority,
+        text: color.text,
+        renamedFrom: color.renamedFrom,
+      }),
     })
   }
 
@@ -136,7 +146,7 @@ export function buildTokens(theme: IStoryframeTheme): ITokensBuild {
     lineHeight: lineHeightOf(style.lineHeight),
     letterSpacing: letterSpacingOf(style.letterSpacing),
     textCase: textCaseOf(style.textTransform),
-    ...given({ code: style.code }),
+    ...given({ code: style.code, renamedFrom: style.renamedFrom }),
   }))
 
   const effects: IEffectToken[] = []
@@ -158,7 +168,7 @@ export function buildTokens(theme: IStoryframeTheme): ITokensBuild {
       name: shadow.name ?? `Shadow/${shadow.id}`,
       light: lightEffects,
       dark: darkEffects.length === lightEffects.length ? darkEffects : lightEffects,
-      ...given({ code: shadow.code }),
+      ...given({ code: shadow.code, renamedFrom: shadow.renamedFrom }),
     })
   }
 
@@ -174,5 +184,21 @@ export function buildTokens(theme: IStoryframeTheme): ITokensBuild {
     tokens: { colors, numbers, typography, effects, canvas, ...(theme.roles ? { roles: theme.roles } : {}) },
     fonts: theme.fonts,
     warnings,
+    optional,
   }
+}
+
+/**
+ * Removes the optional color tokens no layer is bound to; a token stays as well when a layer uses it with an
+ * opacity (its derived token `id@0.23`), since that is the color the alpha is taken of. Returns how many went.
+ */
+export function pruneOptionalColors(
+  tokens: IKitTokens,
+  optional: ReadonlySet<string>,
+  used: ReadonlySet<string>,
+): number {
+  const bases = new Set([...used].map((id) => id.split('@')[0]))
+  const before = tokens.colors.length
+  tokens.colors = tokens.colors.filter((token) => !optional.has(token.id) || bases.has(token.id))
+  return before - tokens.colors.length
 }

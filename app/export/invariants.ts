@@ -47,10 +47,13 @@ export function checkBundle(
   const foreignFonts = new Map<string, number>()
   const trees = [
     ...bundle.components.flatMap((component) =>
-      component.variants.map((variant) => ({
-        where: `${component.id} ${variantLabel(variant.variant)}`,
-        tree: variant.tree,
-      })),
+      component.variants.flatMap((variant) => {
+        const where = `${component.id} ${variantLabel(variant.variant)}`
+        return [
+          { where, tree: variant.tree },
+          ...(variant.darkTree ? [{ where: `${where} (dark)`, tree: variant.darkTree }] : []),
+        ]
+      }),
     ),
     ...bundle.stories.map((story) => ({ where: story.id, tree: story.tree })),
   ]
@@ -100,8 +103,11 @@ export function checkBundle(
 
   const unboundByComponent = new Map<string, number>()
   for (const entry of bundle.report.unboundColors) {
-    for (const where of entry.where) {
-      const component = where.split(' ')[0]
+    // A pair the configuration lets stay a literal everywhere it occurs is decided.
+    if (entry.allowed) continue
+    // An export of an earlier version lists only the first places of a pair.
+    const owners = entry.owners ?? [...new Set(entry.where.map((where) => where.split(' ')[0]))]
+    for (const component of owners) {
       // Stories as frames are examples of compositions, not a component matrix: the strict check skips them.
       if (!components.has(component)) continue
       unboundByComponent.set(component, (unboundByComponent.get(component) ?? 0) + 1)

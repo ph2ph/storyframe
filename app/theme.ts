@@ -18,6 +18,11 @@ type TTokenCode = string
 export interface IStoryframeColor {
   /** Token path: the export binds layer colors by it (`palette.primary.main`). */
   id: string
+  /**
+   * Earlier paths of a renamed token: the Figma variable moves to the new path instead of being deprecated
+   * next to a new one, and the layers bound to it stay bound.
+   */
+  renamedFrom?: string[]
   /** Figma variable name; by default the path with `/` instead of dots. */
   name?: string
   light: string | null
@@ -36,11 +41,19 @@ export interface IStoryframeColor {
   priority?: { fill?: number; text?: number; stroke?: number }
   /** Text color: in Figma the variable is offered to text and shapes, but not to frame fills. */
   text?: boolean
+  /**
+   * The token enters the export only if a layer is bound to it. For colors the theme offers in bulk without
+   * knowing which of them the catalog shows (the defaults MUI derives for every component): the unused ones
+   * would be variables nobody refers to.
+   */
+  optional?: boolean
 }
 
 /** Number: a corner radius or a spacing. */
 export interface IStoryframeNumber {
   id: string
+  /** Earlier ids of a renamed token, as with a color. */
+  renamedFrom?: string[]
   name: string
   value: number
   scope: 'radius' | 'gap'
@@ -53,6 +66,8 @@ export interface IStoryframeNumber {
 /** Text style: values as in CSS, the font size in px. */
 export interface IStoryframeTypography {
   id: string
+  /** Earlier ids of a renamed style, as with a color. */
+  renamedFrom?: string[]
   /** Figma style name; by default `Typography/<id>`. */
   name?: string
   fontFamily: string
@@ -67,6 +82,8 @@ export interface IStoryframeTypography {
 /** Shadow: the `box-shadow` of the modes. */
 export interface IStoryframeShadow {
   id: string
+  /** Earlier ids of a renamed shadow, as with a color. */
+  renamedFrom?: string[]
   /** Effect style name; by default `Shadow/<id>`. */
   name?: string
   light: string

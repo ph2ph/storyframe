@@ -5,7 +5,8 @@
  * priorities of palette colors, text colors) lives here, not in the core. Everything that differs between
  * projects (names of radii and shadows, extra text styles, canvas glow, descriptions, fonts, palette
  * extensions) is set through options. The module has no dependencies: it works both in Node and in the
- * project's Vite.
+ * project's Vite. MUI's own `createTheme`, needed for the colors MUI derives for its components, comes from the
+ * project as an option.
  */
 
 import type {
@@ -57,6 +58,20 @@ export interface IMuiThemeOptions {
   textColor?: RegExp
   /** The `theme.shape` key with the "full circle" corner radius (pills, avatars). */
   circleRadius?: string
+  /**
+   * Renamed tokens: the path of today → the paths it had before (`palette.text.accent` after
+   * `palette.text.link`). The Figma variable or style moves to the new path and keeps its bindings.
+   */
+  renamedFrom?: Record<string, string | string[]>
+  /**
+   * MUI's `createTheme`. With it the colors MUI derives from the palette for its components become tokens as
+   * well: `palette.TableCell.border`, `palette.FilledInput.bg`, `palette.Skeleton.bg`, the opaque
+   * `palette.common.onBackground` under the outlined border. MUI names them only in a theme with CSS variables,
+   * so the adapter builds one from the palettes of both modes and reads the values from it; the project theme
+   * itself stays as it is. Without the option such colors are not tokens, and a layer that takes one keeps a
+   * literal.
+   */
+  createTheme?: (options: object) => unknown
 }
 
 /** Paint roles that have their own color priorities. */
@@ -115,6 +130,20 @@ export const MUI_COLOR_PRIORITY: Record<TPaintRole, RegExp[]> = {
 /** MUI text colors: `palette.text.*` and `*.contrastText`. */
 export const MUI_TEXT_COLOR = /^palette\.(text\.|.*\.contrastText$)/
 
+/**
+ * Component colors of a CSS variables theme (`palette.Alert.errorColor`): the group is the component name.
+ * Their paint role follows the key, after every priority of the palette itself: a palette token with the same
+ * values stays the first choice.
+ */
+const COMPONENT_COLOR = /^palette\.[A-Z]/
+const COMPONENT_COLOR_PRIORITY: Record<TPaintRole, RegExp> = {
+  fill: /^palette\.[A-Z]\w*\.\w*(Bg|bg|Track)$/,
+  text: /^palette\.[A-Z]\w*\.(\w*Color|color)$/,
+  stroke: /^palette\.[A-Z]\w*\.\w*[Bb]order$/,
+}
+/** Colors of `palette.common` that only a CSS variables theme has: what an outlined border is an alpha of. */
+const COMMON_DERIVED = ['palette.common.background', 'palette.common.onBackground']
+
 /** Index of the first matching pattern for each role; roles without a match are not written. */
 function priorityOf(address: string, lists: Record<TPaintRole, RegExp[]>): TColorPriority | undefined {
   const priority: TColorPriority = {}
@@ -139,6 +168,57 @@ function paletteLeaves(theme: IMuiThemeLike): Map<string, string> {
   for (const [key, value] of Object.entries(theme.palette ?? {}))
     if (key !== 'mode') leaves(value, `palette.${key}`, out)
   return out
+}
+
+/**
+ * `var(--mui-palette-a-b, fallback)` inside a value of a CSS variables theme → the value at `palette.a.b` of the
+ * same color scheme, otherwise the fallback. MUI writes a component color either as a computed value or as a
+ * reference to the palette (`Alert.errorFilledBg` is `var(--mui-palette-error-main, …)`) or to its channels
+ * (`rgba(var(--mui-palette-common-onBackgroundChannel) / 0.23)`).
+ */
+function resolveVars(value: string, palette: object, depth = 0): string {
+  if (depth > 6) return value
+  return value.replace(
+    /var\(--[A-Za-z0-9]+-palette-([A-Za-z0-9-]+)(?:,\s*((?:[^()]|\([^()]*\))*))?\)/g,
+    (whole: string, name: string, fallback?: string) => {
+      const found = name
+        .split('-')
+        .reduce<unknown>(
+          (node, key) => (node && typeof node === 'object' ? (node as Record<string, unknown>)[key] : undefined),
+          palette,
+        )
+      if (typeof found === 'string') return resolveVars(found, palette, depth + 1)
+      return fallback === undefined ? whole : resolveVars(fallback.trim(), palette, depth + 1)
+    },
+  )
+}
+
+/**
+ * Colors MUI derives for its components, per mode: the capitalized groups of the palette of a CSS variables
+ * theme built from the mode palettes, and the two derived colors of `palette.common`. Channel values
+ * (`mainChannel`: three numbers for `rgba()`) are not colors.
+ */
+function derivedColors(
+  createTheme: NonNullable<IMuiThemeOptions['createTheme']>,
+  light: IMuiThemeLike,
+  dark: IMuiThemeLike,
+): { light: Map<string, string>; dark: Map<string, string> } {
+  const built = createTheme({
+    cssVariables: true,
+    colorSchemes: { light: { palette: light.palette }, dark: { palette: dark.palette } },
+  }) as { colorSchemes?: Partial<Record<'light' | 'dark', { palette?: object }>> }
+  const read = (mode: 'light' | 'dark'): Map<string, string> => {
+    const palette = built.colorSchemes?.[mode]?.palette
+    const out = new Map<string, string>()
+    if (!palette) return out
+    for (const [address, value] of paletteLeaves({ palette, spacing: () => 0 })) {
+      if (address.endsWith('Channel')) continue
+      if (COMPONENT_COLOR.test(address) || COMMON_DERIVED.includes(address))
+        out.set(address, resolveVars(value, palette))
+    }
+    return out
+  }
+  return { light: read('light'), dark: read('dark') }
 }
 
 function valueAt(theme: IMuiThemeLike, address: string): unknown {
@@ -170,22 +250,54 @@ export function muiTheme(options: IMuiThemeOptions): IStoryframeTheme {
   const { light, dark = light, describe = () => '' } = options
   const lightColors = paletteLeaves(light)
   const darkColors = paletteLeaves(dark)
-  const priorityLists = { ...MUI_COLOR_PRIORITY, ...options.colorPriority }
+  // Colors MUI derives for its components: only those the project palette does not set itself.
+  const derived = new Set<string>()
+  if (options.createTheme) {
+    const own = new Set([...lightColors.keys(), ...darkColors.keys()])
+    const extra = derivedColors(options.createTheme, light, dark)
+    for (const [mode, colors] of [
+      ['light', lightColors],
+      ['dark', darkColors],
+    ] as const) {
+      for (const [address, value] of extra[mode]) {
+        if (own.has(address)) continue
+        colors.set(address, value)
+        derived.add(address)
+      }
+    }
+  }
+  const projectLists = { ...MUI_COLOR_PRIORITY, ...options.colorPriority }
+  const priorityLists = Object.fromEntries(
+    Object.entries(projectLists).map(([role, patterns]) => [
+      role,
+      [...patterns, COMPONENT_COLOR_PRIORITY[role as TPaintRole]],
+    ]),
+  ) as Record<TPaintRole, RegExp[]>
   const textColor = options.textColor ?? MUI_TEXT_COLOR
   const colors: IStoryframeColor[] = [...new Set([...lightColors.keys(), ...darkColors.keys()])].map((address) => {
     const priority = priorityOf(address, priorityLists)
+    const group = address.split('.')[1] ?? ''
     return {
       id: address,
       name: address.replace(/^palette\./, '').replaceAll('.', '/'),
       // The leaf is absent from the mode's theme, so the color is not set in it.
       light: lightColors.get(address) ?? null,
       dark: darkColors.get(address) ?? null,
-      description: describe(address) || '',
-      code: `theme.${address}`,
+      description:
+        describe(address) ||
+        (derived.has(address)
+          ? COMPONENT_COLOR.test(address)
+            ? `MUI default of ${group}, derived from the palette`
+            : 'MUI default, derived from the palette mode'
+          : ''),
+      // MUI names a derived color only under `theme.vars` of a CSS variables theme.
+      code: derived.has(address) ? `theme.vars.${address}` : `theme.${address}`,
       // The group is the palette key: a label on a `primary.main` background takes `primary.contrastText`.
-      group: address.split('.')[1] ?? '',
+      group,
       ...(priority ? { priority } : {}),
-      text: textColor.test(address),
+      text: textColor.test(address) || COMPONENT_COLOR_PRIORITY.text.test(address),
+      // MUI derives a color for every component it has: only those a layer of the catalog takes are exported.
+      ...(derived.has(address) ? { optional: true } : {}),
     }
   })
 
@@ -287,12 +399,19 @@ export function muiTheme(options: IMuiThemeOptions): IStoryframeTheme {
       ].sort((a, b) => a - b),
     }))
 
+  // Earlier paths of renamed tokens, whatever their kind.
+  const renamed = <TToken extends { id: string }>(tokens: TToken[]): TToken[] =>
+    tokens.map((token) => {
+      const earlier = options.renamedFrom?.[token.id]
+      return earlier === undefined ? token : { ...token, renamedFrom: [earlier].flat() }
+    })
+
   return {
     fonts,
-    colors,
-    numbers,
-    typography,
-    shadows,
+    colors: renamed(colors),
+    numbers: renamed(numbers),
+    typography: renamed(typography),
+    shadows: renamed(shadows),
     canvas: { light: canvasOf(light), dark: canvasOf(dark) },
     roles: { ...MUI_ROLES, ...options.roles },
   }

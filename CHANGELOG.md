@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+The export format gains optional fields and stays at schema 2: an export of this version is read by the plugin
+of 0.1, without the new behavior.
+
+- Layers outside the story root. A story that shows a tooltip, a menu or a dialog open (rendered through a
+  portal into `body`) is exported with it: the story frame covers the content and the layers, each layer lies on
+  top at its place. A set found by the root class is looked up in the rest of the page as well. The reference
+  screenshot of such a story covers the layers too.
+- Classes of an Emotion cache with its own `key` (`sb-1irh09w` instead of `css-1irh09w`) are generated classes:
+  the key is read from the page (`style[data-emotion]`). Before, the hash got into the signature of every
+  variant, and a component in a story became an instance only with byte-identical styles.
+- A box turned by a CSS rotation with a plain fill is a vector: the arrow of a tooltip (a square turned by 45°
+  under the clipping of its parent) no longer comes out as a rectangle.
+- `repeating-linear-gradient` is unrolled into an ordinary linear gradient over the box: a hatch is transferred.
+- Shadows of a theme shadow token: the frame carries `effectStyle`, the plugin links the layer to the effect
+  style, and the shadow colors are no longer reported as unbound.
+- A semi-transparent use of an opaque token with a different alpha per mode (`alpha(main, 0.08)` in the light
+  mode, `alpha(main, 0.16)` in the dark one) is a token: `primary/main-08-16`.
+- Among tokens with equal values and priority the layer takes the token of its own component, read from the
+  layer classes.
+- MUI adapter: the `createTheme` option exports the colors MUI derives for its components
+  (`palette.TableCell.border`, `palette.FilledInput.bg`, `palette.common.onBackground`); `renamedFrom` carries the
+  earlier paths of renamed tokens.
+- Theme format: `optional` colors enter the export only when a layer is bound to them; `renamedFrom` on colors,
+  numbers, text styles and shadows.
+- Configuration: `literalColors` (color pairs allowed to stay literals, with the reason), story ids in
+  `unboundExceptions`, `renamedFrom` for renamed sets.
+- Dark copies of component sets, for a Figma plan without variable modes. `darkCopies: true` in the
+  configuration keeps the layers of the dark mode (`darkTree` of a variant) where they differ from the light
+  ones in more than color; the plugin builds the copy from them. The format names the id suffix of a copy
+  (`DARK_COPY`, `darkCopyId`) and the matte of dark screenshots (`DARK_MATTE`). `export --shots <folder> --dark`
+  takes dark references of the variants into `<set>@dark`, `emulate --dark` draws the copies, `compare` lays the
+  pairs of such folders over the dark matte.
+- Export report: every literal color pair lists all its sets and stories (`owners`) and the reason when the
+  configuration allows it (`allowed`); the command prints how many pairs are undecided. A configuration pair
+  that no longer occurs is a warning.
+
 ## 0.1.1, 2026-11-19
 
 - Releases are published from GitHub Actions through npm trusted publishing, with provenance.

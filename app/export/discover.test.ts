@@ -104,10 +104,20 @@ describe('discovery of catalog components', () => {
       [element(['MuiOutlinedInput-root'], [element(['MuiInput-root'])]), element(['MuiIconButton-root'])],
     )
     walk(tree)
-    // Only the members the function touches: the fake stands in for the tab's window.
-    const win = { document: { querySelector: () => ({ querySelectorAll: () => all }), body: {} } } as unknown as Window
+    // Only the members the function touches: the fake stands in for the tab's window. The page around the
+    // story holds a dialog rendered through a portal.
+    const portal = [element(['MuiDialog-root'], [element(['MuiDialog-paper'])])]
+    const page = [...all, ...portal.flatMap((node) => [node, ...node.children])]
+    const win = {
+      document: {
+        querySelector: () => ({ querySelectorAll: () => all }),
+        body: { querySelectorAll: () => page },
+      },
+    } as unknown as Window
     expect(findRootSelector(win, 'Input', '#root > *')).toBe('.MuiInput-root')
     expect(findRootSelector(win, 'Button', '#root > *')).toBe('#root > *')
+    // A component the story shows open is outside the story root: it is found in the rest of the page.
+    expect(findRootSelector(win, 'Dialog', null)).toBe('.MuiDialog-root')
   })
 })
 

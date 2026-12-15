@@ -1,16 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type {
   IColorToken,
+  IEffectToken,
   IFrameNode,
   INumberToken,
   IRgba,
   IStroke,
   ITextNode,
+  TEffect,
   TLayerNode,
   TPaint,
 } from './capture/types.ts'
 import { buildPairIndex, matchPair } from './colorMatch.ts'
-import { bindRadii, createMergeReport, mergeTrees } from './merge.ts'
+import { bindRadii, componentsOf, createMergeReport, matchEffectStyle, mergeTrees } from './merge.ts'
 
 const INK = { r: 0.251, g: 0.2431, b: 0.2353, a: 1 }
 const BLUSH = { r: 0.8902, g: 0.5176, b: 0.4941, a: 1 }
@@ -163,6 +165,70 @@ describe('merging modes and tokens', () => {
     expect(matchPair(index, SOFT, DEEP, 'text')!.candidates).toEqual(['muted', 'accent', 'secondary'])
     // With equal priority the neighbor's group wins.
     expect(matchPair(index, SOFT, DEEP, 'text', 'accent')!.token).toBe('accent')
+    // Then the group of the layer's own component; the neighbor still comes first.
+    expect(matchPair(index, SOFT, DEEP, 'text', { owners: ['accent'] })!.token).toBe('accent')
+    expect(matchPair(index, SOFT, DEEP, 'text', { prefer: 'muted', owners: ['accent'] })!.token).toBe('muted')
+  })
+
+  it('a semi-transparent pair with a different alpha per mode is the opaque token with both opacities', () => {
+    const index = buildPairIndex(COLORS)
+    // `alpha(main, 0.08)` in the light mode and `alpha(main, 0.16)` in the dark one.
+    expect(matchPair(index, { ...INK, a: 0.08 }, { ...BLUSH, a: 0.16 }, 'fill')).toMatchObject({
+      token: 'palette.primary.main',
+      opacity: 0.08,
+      darkOpacity: 0.16,
+    })
+    // A difference in the hundredths is rounding: one opacity for both modes.
+    const rounded = matchPair(index, { ...INK, a: 0.07 }, { ...BLUSH, a: 0.08 }, 'fill')
+    expect(rounded).toMatchObject({ token: 'palette.primary.main', opacity: 0.07 })
+    expect(rounded).not.toHaveProperty('darkOpacity')
+    // An opaque color in one of the modes is not a transparent use of the token.
+    expect(matchPair(index, INK, { ...BLUSH, a: 0.16 }, 'fill')).toBeNull()
+
+    const report = createMergeReport()
+    const merged = mergeTrees(
+      index,
+      report,
+      'TableRow',
+      frame({ ...INK, a: 0.08 }, []),
+      frame({ ...BLUSH, a: 0.16 }, []),
+    ) as TFixtureFrame
+    expect(merged.fills[0].color).toEqual({ token: 'palette.primary.main', opacity: 0.08, darkOpacity: 0.16 })
+  })
+
+  it('the classes of a layer name its components for the choice among equal tokens', () => {
+    expect(componentsOf(['MuiSlider-track', 'css-1x2y3z', 'MuiButtonBase-root', 'btn'])).toEqual([
+      'Slider',
+      'ButtonBase',
+    ])
+    expect(componentsOf(undefined)).toEqual([])
+    const PALE = { r: 0.71, g: 0.71, b: 0.71, a: 1 }
+    const DIM = { r: 0.44, g: 0.26, b: 0.25, a: 1 }
+    // MUI derives the same color for the buffer of a progress bar and the track of a slider.
+    const index = buildPairIndex([
+      {
+        id: 'palette.LinearProgress.primaryBg',
+        name: 'LinearProgress/primaryBg',
+        light: PALE,
+        dark: DIM,
+        description: '',
+        group: 'LinearProgress',
+      },
+      {
+        id: 'palette.Slider.primaryTrack',
+        name: 'Slider/primaryTrack',
+        light: PALE,
+        dark: DIM,
+        description: '',
+        group: 'Slider',
+      },
+    ])
+    const bar = { ...frame(PALE, []), classes: ['MuiLinearProgress-bar'] }
+    const merged = mergeTrees(index, createMergeReport(), 'LinearProgress', bar, frame(DIM, [])) as TFixtureFrame
+    expect(merged.fills[0].color).toEqual({ token: 'palette.LinearProgress.primaryBg' })
+    // A layer without classes takes the shorter path, as before.
+    const plain = mergeTrees(index, createMergeReport(), 'Box', frame(PALE, []), frame(DIM, [])) as TFixtureFrame
+    expect(plain.fills[0].color).toEqual({ token: 'palette.Slider.primaryTrack' })
   })
 
   it('a color recomputed by brightness stays a literal, a structure mismatch goes to the report', () => {
@@ -197,5 +263,152 @@ describe('merging modes and tokens', () => {
     const round: IFrameNode = { ...frame(INK), box: { x: 0, y: 0, w: 22, h: 22 }, radius: { values: [11, 11, 11, 11] } }
     bindRadii(round, numbers)
     expect(round.radius.token).toBe('shape.borderRadiusCircle')
+  })
+})
+
+describe('the tree of the dark mode for the dark copy of a set', () => {
+  it('keeps the layers and sizes of the dark mode and binds the same color pairs', () => {
+    const index = buildPairIndex(COLORS)
+    // The border of a button is 1.6 px in the light theme and 2 px in the dark one.
+    const light = frame(INK, [text(WHITE)])
+    const dark = frame(BLUSH, [text(CHARCOAL)], true)
+    light.stroke.weights = [1.6, 1.6, 1.6, 1.6]
+    dark.stroke.weights = [2, 2, 2, 2]
+    dark.box = { ...dark.box, w: dark.box.w + 0.8 }
+
+    const lightTree = mergeTrees(index, createMergeReport(), 'Button', light, dark) as TFixtureFrame
+    const report = createMergeReport()
+    const darkTree = mergeTrees(index, report, 'Button', dark, light, {
+      group: undefined,
+      darkGeometry: true,
+    }) as TFixtureFrame & { children: ITextNode[] }
+
+    expect(lightTree.stroke.weights).toEqual([1.6, 1.6, 1.6, 1.6])
+    expect(darkTree.stroke.weights).toEqual([2, 2, 2, 2])
+    expect(darkTree.box.w).toBe(dark.box.w)
+    // The pairs are read as (light, dark) whichever tree comes first: the tokens are the same.
+    expect(darkTree.fills[0].color).toEqual(lightTree.fills[0].color)
+    expect(darkTree.fills[0].color).toEqual({ token: 'palette.primary.main' })
+    expect(darkTree.children[0].color).toEqual({ token: 'palette.primary.contrastText' })
+    expect(report.unbound.size).toBe(0)
+  })
+
+  it('a literal keeps the light value in `light` and the dark one in `dark`', () => {
+    const index = buildPairIndex(COLORS)
+    const PALE = { r: 0.9, g: 0.9, b: 0.9, a: 1 }
+    const DIM = { r: 0.2, g: 0.2, b: 0.2, a: 1 }
+    const merged = mergeTrees(index, createMergeReport(), 'Card', frame(DIM, [], true), frame(PALE, []), {
+      group: undefined,
+      darkGeometry: true,
+    }) as TFixtureFrame
+    expect(merged.fills[0].color).toEqual({ light: PALE, dark: DIM })
+  })
+
+  it('the shadow of a theme token is matched with the dark tree first, and takes the geometry of the dark mode', () => {
+    const drop = (color: IRgba, y: number, blur: number): TEffect => ({
+      type: 'drop',
+      color: { light: color, dark: color },
+      offset: { x: 0, y },
+      blur,
+      spread: 0,
+    })
+    const INK_12 = { r: 0.2118, g: 0.1961, b: 0.1843, a: 0.12 }
+    const BLACK_50 = { r: 0, g: 0, b: 0, a: 0.5 }
+    const float: IEffectToken = {
+      id: 'shadows.3',
+      name: 'Shadow/float',
+      light: [drop(INK_12, 12, 32)],
+      dark: [drop(BLACK_50, 8, 28)],
+    }
+    const paper = (fill: IRgba, effects: TEffect[]): IFrameNode => ({ ...frame(fill, []), stroke: undefined, effects })
+    const merged = mergeTrees(
+      buildPairIndex(COLORS),
+      createMergeReport(),
+      'Menu',
+      paper(CHARCOAL, [drop(BLACK_50, 8, 28)]),
+      paper(WHITE, [drop(INK_12, 12, 32)]),
+      { group: undefined, darkGeometry: true },
+      [float],
+    ) as IFrameNode
+    expect(merged.effectStyle).toBe('shadows.3')
+    expect(merged.effects).toEqual([{ ...drop(BLACK_50, 8, 28), color: { light: INK_12, dark: BLACK_50 } }])
+  })
+})
+
+describe('shadows of a theme shadow token', () => {
+  const drop = (color: IRgba, y: number, blur: number): TEffect => ({
+    type: 'drop',
+    color: { light: color, dark: color },
+    offset: { x: 0, y },
+    blur,
+    spread: 0,
+  })
+  const INK_12 = { r: 0.2118, g: 0.1961, b: 0.1843, a: 0.12 }
+  const BLACK_50 = { r: 0, g: 0, b: 0, a: 0.5 }
+  // The dark mode of a theme shadow may differ in geometry as well as in color.
+  const FLOAT: IEffectToken = {
+    id: 'shadows.3',
+    name: 'Shadow/float',
+    light: [drop(INK_12, 12, 32)],
+    dark: [drop(BLACK_50, 8, 28)],
+  }
+
+  it('a frame with the shadows of the token in both modes links to its effect style', () => {
+    expect(matchEffectStyle([FLOAT], [drop(INK_12, 12, 32)], [drop(BLACK_50, 8, 28)])).toBe('shadows.3')
+    // Without the dark tree the light mode decides.
+    expect(matchEffectStyle([FLOAT], [drop(INK_12, 12, 32)], null)).toBe('shadows.3')
+    // Another blur, the light shadow kept in the dark mode, a frame without shadows: not the token.
+    expect(matchEffectStyle([FLOAT], [drop(INK_12, 12, 24)], [drop(BLACK_50, 8, 28)])).toBeNull()
+    expect(matchEffectStyle([FLOAT], [drop(INK_12, 12, 32)], [drop(INK_12, 12, 32)])).toBeNull()
+    expect(matchEffectStyle([FLOAT], [], [])).toBeNull()
+  })
+
+  it('the shadow colors of a linked frame stay a pair of both modes and are not reported as unbound', () => {
+    const index = buildPairIndex(COLORS)
+    const paper = (fill: IRgba, effects: TEffect[]): IFrameNode => ({
+      ...frame(fill, []),
+      stroke: undefined,
+      effects,
+    })
+    const linked = createMergeReport()
+    const merged = mergeTrees(
+      index,
+      linked,
+      'Menu',
+      paper(WHITE, [drop(INK_12, 12, 32)]),
+      paper(CHARCOAL, [drop(BLACK_50, 8, 28)]),
+      undefined,
+      [FLOAT],
+    ) as IFrameNode
+    expect(merged.effectStyle).toBe('shadows.3')
+    expect(merged.effects).toEqual([{ ...drop(INK_12, 12, 32), color: { light: INK_12, dark: BLACK_50 } }])
+    expect(linked.unbound.size).toBe(0)
+
+    // A blurred surface carries the same shadow: the token is named, the blur stays, nothing is reported.
+    const blurred = createMergeReport()
+    const dialog = mergeTrees(
+      index,
+      blurred,
+      'Dialog',
+      paper(WHITE, [drop(INK_12, 12, 32), { type: 'backgroundBlur', radius: 10 }]),
+      paper(CHARCOAL, [drop(BLACK_50, 8, 28), { type: 'backgroundBlur', radius: 10 }]),
+      undefined,
+      [FLOAT],
+    ) as IFrameNode
+    expect(dialog.effectStyle).toBe('shadows.3')
+    expect(dialog.effects).toHaveLength(2)
+    expect(blurred.unbound.size).toBe(0)
+
+    // The same shadows without the token in the theme stay literals, and the report lists them.
+    const loose = createMergeReport()
+    const plain = mergeTrees(
+      index,
+      loose,
+      'Menu',
+      paper(WHITE, [drop(INK_12, 12, 32)]),
+      paper(CHARCOAL, [drop(BLACK_50, 8, 28)]),
+    )
+    expect((plain as IFrameNode).effectStyle).toBeUndefined()
+    expect(loose.unbound.size).toBe(1)
   })
 })

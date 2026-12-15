@@ -11,27 +11,37 @@ import type { IColorToken, IRgba, TColorRef, TLayerNode } from './capture/types.
  */
 export interface IAlphaTokensBundle {
   tokens: { colors: IColorToken[] }
-  components: { variants: { tree: TLayerNode }[] }[]
+  components: { variants: { tree: TLayerNode; darkTree?: TLayerNode }[] }[]
   stories?: { tree: TLayerNode }[]
 }
 
 const round = (value: number): number => Math.round(value * 10000) / 10000
 
-export function alphaTokenId(token: string, opacity: number): string {
-  return `${token}@${opacity}`
+/** Id of a derived token; `darkOpacity` is the dark mode's own alpha, when it differs from the light one. */
+export function alphaTokenId(token: string, opacity: number, darkOpacity?: number): string {
+  return darkOpacity === undefined ? `${token}@${opacity}` : `${token}@${opacity}|${darkOpacity}`
 }
 
-function derive(base: IColorToken, opacity: number): IColorToken {
-  const percent = Math.round(opacity * 100)
-  const withAlpha = (color: IRgba): IRgba => ({ r: color.r, g: color.g, b: color.b, a: round(color.a * opacity) })
+function derive(base: IColorToken, opacity: number, darkOpacity?: number): IColorToken {
+  const percent = (value: number): number => Math.round(value * 100)
+  const padded = (value: number): string => String(percent(value)).padStart(2, '0')
+  const withAlpha = (color: IRgba, alpha: number): IRgba => ({
+    r: color.r,
+    g: color.g,
+    b: color.b,
+    a: round(color.a * alpha),
+  })
   const code = base.code ?? base.id
+  const perMode = darkOpacity !== undefined
   return {
-    id: alphaTokenId(base.id, opacity),
-    name: `${base.name}-${String(percent).padStart(2, '0')}`,
-    light: withAlpha(base.light),
-    dark: withAlpha(base.dark),
-    description: `${base.name} at ${percent} % opacity: alpha(${code}, ${opacity})`,
-    ...(base.code === undefined ? {} : { code: alphaTokenId(base.code, opacity) }),
+    id: alphaTokenId(base.id, opacity, darkOpacity),
+    name: perMode ? `${base.name}-${padded(opacity)}-${padded(darkOpacity)}` : `${base.name}-${padded(opacity)}`,
+    light: withAlpha(base.light, opacity),
+    dark: withAlpha(base.dark, darkOpacity ?? opacity),
+    description: perMode
+      ? `${base.name} at ${percent(opacity)} % opacity in the light mode and ${percent(darkOpacity)} % in the dark one: alpha(${code}, ${opacity}) and alpha(${code}, ${darkOpacity})`
+      : `${base.name} at ${percent(opacity)} % opacity: alpha(${code}, ${opacity})`,
+    ...(base.code === undefined ? {} : { code: alphaTokenId(base.code, opacity, darkOpacity) }),
     // A semi-transparent text color is still a text color.
     ...(base.text === undefined ? {} : { text: base.text }),
   }
@@ -44,13 +54,14 @@ function derive(base: IColorToken, opacity: number): IColorToken {
 export function deriveAlphaTokens(bundle: IAlphaTokensBundle): IColorToken[] {
   const byId = new Map(bundle.tokens.colors.map((token) => [token.id, token]))
   const added = new Map<string, IColorToken>()
-  const transparent = (ref: TColorRef): boolean => Boolean(ref) && 'token' in ref && ref.opacity === 0
+  const transparent = (ref: TColorRef): boolean =>
+    Boolean(ref) && 'token' in ref && ref.opacity === 0 && (ref.darkOpacity ?? 0) === 0
   const rewrite = (ref: TColorRef): TColorRef => {
     if (!ref || !('token' in ref) || ref.opacity === undefined) return ref
     const base = byId.get(ref.token)
     if (!base) return ref
-    if (ref.opacity >= 1) return { token: ref.token }
-    const token = derive(base, ref.opacity)
+    if (ref.opacity >= 1 && (ref.darkOpacity ?? 1) >= 1) return { token: ref.token }
+    const token = derive(base, ref.opacity, ref.darkOpacity)
     if (!added.has(token.id)) added.set(token.id, token)
     return { token: token.id }
   }
@@ -85,7 +96,12 @@ export function deriveAlphaTokens(bundle: IAlphaTokensBundle): IColorToken[] {
       .map((effect) => (effect.type === 'backgroundBlur' ? effect : { ...effect, color: rewrite(effect.color) }))
     for (const child of node.children) walk(child)
   }
-  for (const component of bundle.components) for (const variant of component.variants) walk(variant.tree)
+  for (const component of bundle.components) {
+    for (const variant of component.variants) {
+      walk(variant.tree)
+      if (variant.darkTree) walk(variant.darkTree)
+    }
+  }
   for (const story of bundle.stories ?? []) walk(story.tree)
   const tokens = [...added.values()].sort((a, b) => a.id.localeCompare(b.id))
   bundle.tokens.colors.push(...tokens)

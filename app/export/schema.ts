@@ -106,6 +106,7 @@ const layerNode: v.GenericSchema<unknown> = v.lazy(() =>
         token: v.optional(v.string()),
       }),
       effects: v.array(effect),
+      effectStyle: v.optional(v.string()),
       clip: v.boolean(),
       children: v.array(layerNode),
     }),
@@ -134,6 +135,7 @@ const layerNode: v.GenericSchema<unknown> = v.lazy(() =>
 )
 
 const code = v.optional(v.string())
+const renamedFrom = v.optional(v.array(v.string()))
 
 export const bundleSchema = v.object({
   schema: v.literal(SCHEMA_VERSION),
@@ -144,6 +146,7 @@ export const bundleSchema = v.object({
     colors: v.array(
       v.object({
         id: v.string(),
+        renamedFrom,
         name: v.string(),
         light: rgba,
         dark: rgba,
@@ -159,6 +162,7 @@ export const bundleSchema = v.object({
     numbers: v.array(
       v.object({
         id: v.string(),
+        renamedFrom,
         name: v.string(),
         value: v.number(),
         scope: v.picklist(['radius', 'gap']),
@@ -170,6 +174,7 @@ export const bundleSchema = v.object({
     typography: v.array(
       v.object({
         id: v.string(),
+        renamedFrom,
         name: v.string(),
         family: v.string(),
         weight: v.number(),
@@ -181,7 +186,14 @@ export const bundleSchema = v.object({
       }),
     ),
     effects: v.array(
-      v.object({ id: v.string(), name: v.string(), light: v.array(effect), dark: v.array(effect), code }),
+      v.object({
+        id: v.string(),
+        renamedFrom,
+        name: v.string(),
+        light: v.array(effect),
+        dark: v.array(effect),
+        code,
+      }),
     ),
     canvas: v.optional(v.object({ light: v.array(glow), dark: v.array(glow) })),
     roles: v.optional(v.record(v.string(), v.string())),
@@ -190,13 +202,19 @@ export const bundleSchema = v.object({
   components: v.array(
     v.object({
       id: v.string(),
+      renamedFrom,
       name: v.string(),
       description: v.string(),
       storyUrl: v.string(),
       axes: v.array(v.object({ name: v.string(), values: v.array(v.string()), description: v.optional(v.string()) })),
       textProps: v.array(v.object({ name: v.string(), path: v.string() })),
       variants: v.array(
-        v.object({ variant: v.record(v.string(), v.string()), tree: layerNode, signature: v.array(v.string()) }),
+        v.object({
+          variant: v.record(v.string(), v.string()),
+          tree: layerNode,
+          darkTree: v.optional(layerNode),
+          signature: v.array(v.string()),
+        }),
       ),
       dependsOn: v.array(v.string()),
       collapsed: v.optional(
@@ -236,7 +254,16 @@ export const bundleSchema = v.object({
   ),
   layout: v.optional(v.object({ maxWidth: v.pipe(v.number(), v.minValue(320)) })),
   report: v.object({
-    unboundColors: v.array(v.object({ light: rgba, dark: rgba, count: v.number(), where: v.array(v.string()) })),
+    unboundColors: v.array(
+      v.object({
+        light: rgba,
+        dark: rgba,
+        count: v.number(),
+        where: v.array(v.string()),
+        owners: v.optional(v.array(v.string())),
+        allowed: v.optional(v.string()),
+      }),
+    ),
     ambiguousColors: v.array(
       v.object({ light: rgba, dark: rgba, candidates: v.array(v.string()), chosen: v.string() }),
     ),
