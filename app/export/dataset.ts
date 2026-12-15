@@ -302,6 +302,7 @@ async function exportStory(
     samples: [sample],
     slotIndex,
     shotsFolder: STORIES_FOLDER,
+    replay: (story.tags ?? []).includes('play-fn'),
   })
   const shot = captured[sample.key]
   if (!shot?.light || !shot?.dark) throw new Error('no shot')

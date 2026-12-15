@@ -16,6 +16,10 @@ The line top is the glyph top minus the leading half rounded down to whole CSS p
   `text-align`, as in CSS; centered, it overflowed both edges in Figma and lost its first letters. Any overflow
   counts, not only one above half a pixel.
 
+- A story with a `play` scenario goes as a frame too, in the state the scenario ends with (an open filter window, a
+  shown password). The export opens such a story anew in each mode, so the scenario runs again and the dark frame
+  holds the same state as the light one. Before, these stories were left out of the file.
+
 ## 0.2.0, 2026-12-15
 
 The export format gains optional fields and stays at schema 2: an export of this version is read by the plugin

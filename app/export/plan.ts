@@ -97,11 +97,9 @@ export function planJobs<TStory extends TIndexStory>(
             .filter((entry) => entry.id === id && entry.storyId.endsWith('--basic'))
             .map((entry) => entry.storyId),
         )
-        // Stories with a `play` scenario repeat the basic one and change its state with clicks: they do not go
-        // into the file.
-        const frames = skipped
-          ? []
-          : stories.filter((entry) => !bases.has(entry.id) && !(entry.tags ?? []).includes('play-fn'))
+        // A story with a `play` scenario goes as a frame too, in the state its scenario ends with (an open filter
+        // window, a shown password): the capture opens it anew in each mode and waits for the scenario to finish.
+        const frames = skipped ? [] : stories.filter((entry) => !bases.has(entry.id))
         items.push({ page, section, item, components, frames })
       }
     }

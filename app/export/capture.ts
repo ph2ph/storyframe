@@ -60,6 +60,12 @@ export interface IShootJob {
    * session captures dark references.
    */
   darkShots?: boolean
+  /**
+   * The story has a `play` scenario: it is opened anew in each mode, so the scenario runs again and the frame holds
+   * its final state in both. Switching the mode in place would re-render the story, and a theme decorator that
+   * remounts it would bring back the state before the scenario.
+   */
+  replay?: boolean
 }
 
 /** Converter results of a sample in each mode. */
@@ -442,10 +448,12 @@ export async function createCaptureSession({
       slotIndex = 0,
       shotsFolder = name,
       darkShots = false,
+      replay = false,
     }: IShootJob): Promise<Record<string, TSampleCapture>> {
       const slot = pool[slotIndex % pool.length]
       const results: Record<string, TSampleCapture> = {}
       for (const mode of MODES) {
+        if (replay && slot.mode !== mode) slot.storyId = null
         await prepare(slot, storyId, mode)
         let previousStateful = null
         for (const sample of samples) {

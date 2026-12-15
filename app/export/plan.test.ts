@@ -61,10 +61,10 @@ describe('export plan', () => {
     expect(palette.frames.map((entry) => entry.id)).toEqual(['guide-palette--main', 'guide-palette--brand'])
   })
 
-  it('a configuration entry defines the item set; a story with a play scenario is not exported', () => {
+  it('a configuration entry defines the item set; a story with a play scenario goes as a frame too', () => {
     const button = byTitle['Components MUI/Inputs/Button']
     expect(button.components.map((entry) => [entry.id, entry.auto])).toEqual([['Button', false]])
-    expect(button.frames.map((entry) => entry.id)).toEqual(['mui-inputs-button--colors'])
+    expect(button.frames.map((entry) => entry.id)).toEqual(['mui-inputs-button--colors', 'mui-inputs-button--click'])
   })
 
   it('a skipped component yields neither a set nor frames', () => {
