@@ -4,6 +4,7 @@ import {
   colorKey,
   firstFamily,
   isCollapsedTransform,
+  layerText,
   minSizeOf,
   parseBackdropBlur,
   parseBoxShadow,
@@ -119,5 +120,20 @@ describe('minimum size', () => {
     expect(minSizeOf('min-content')).toBeUndefined()
     expect(minSizeOf('min(170px, 100%)')).toBeUndefined()
     expect(minSizeOf('calc(100% - 16px)')).toBeUndefined()
+  })
+})
+
+describe('layer text', () => {
+  const style = (whiteSpace: string) => ({ whiteSpace }) as CSSStyleDeclaration
+
+  it('collapses and trims spaces as the browser does', () => {
+    expect(layerText('  Hello \n  world ', style('normal'))).toBe('Hello world')
+    expect(layerText('ID: ', style('nowrap'))).toBe('ID:')
+  })
+
+  it('keeps spaces as written when white-space keeps them', () => {
+    expect(layerText('ID: ', style('pre'))).toBe('ID: ')
+    expect(layerText('a  b', style('pre-wrap'))).toBe('a  b')
+    expect(layerText(' x ', style('break-spaces'))).toBe(' x ')
   })
 })

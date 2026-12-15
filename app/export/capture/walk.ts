@@ -9,6 +9,7 @@ import {
   firstFamily,
   isCollapsedTransform,
   isTransparent,
+  layerText,
   minSizeOf,
   parseBackdropBlur,
   parseBoxShadow,
@@ -20,7 +21,16 @@ import {
   parseRepeatingLinearGradient,
   sameColor,
 } from './css.ts'
-import { absorbEdgeMargins, absorbOffsets, flexLayout, gapsVary, isFlex, uniformGap, unstretched } from './layout.ts'
+import {
+  absorbEdgeMargins,
+  absorbOffsets,
+  flexLayout,
+  gapsVary,
+  isFlex,
+  lineBox,
+  uniformGap,
+  unstretched,
+} from './layout.ts'
 import { hashString, maskToSvg, rotatedBoxSvg, serializeSvg, svgFromMask } from './svg.ts'
 import { SVG_TINT } from './types.ts'
 import type {
@@ -281,7 +291,6 @@ function textNode(
   box: IBox,
   path: string,
   fixedWidth: boolean,
-  inline = false,
 ): ITextNode {
   const color = colorOf(ctx, style.color) ?? { r: 0, g: 0, b: 0, a: 1 }
   const nowrap = style.whiteSpace === 'nowrap' || style.whiteSpace === 'pre'
@@ -289,9 +298,6 @@ function textNode(
   // Font metrics in Figma can be wider than in the browser: single-line text with the browser width wraps
   // there, so the width is fixed only for multiline text and for fields with a set width.
   const multiline = box.h > textStyle.lineHeightPx * 1.5
-  // An inline element (`span`, `a`) takes the height of the font content, not the line: otherwise the layer in
-  // Figma is taller than the browser box by the leading difference and drifts down.
-  if (inline && !multiline && box.h > 0 && box.h < textStyle.lineHeightPx) textStyle.lineHeightPx = round(box.h)
   const node: ITextNode = {
     type: 'text',
     path,
@@ -317,6 +323,12 @@ function textNode(
 }
 
 /** Single-line ellipsis truncation (`text-overflow: ellipsis` with `overflow: hidden`). */
+/**
+ * Text wider than its box by more than this is cut with an ellipsis. The browser cuts at any overflow (a field
+ * name 0.41 px wider than its span already ends with an ellipsis); the margin only absorbs rounding.
+ */
+const OVERFLOW_PX = 0.05
+
 function isEllipsis(style: CSSStyleDeclaration): boolean {
   return style.textOverflow === 'ellipsis' && (style.overflow === 'hidden' || style.overflow === 'clip')
 }
@@ -693,11 +705,7 @@ function visit(
   const textNodes = [...element.childNodes].filter(
     (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').trim() !== '',
   )
-  const text = textNodes
-    .map((node) => node.textContent ?? '')
-    .join('')
-    .replace(/\s+/g, ' ')
-    .trim()
+  const text = layerText(textNodes.map((node) => node.textContent ?? '').join(''), style)
 
   // An element with only text and no appearance is the text layer itself; with padding or a fill it is a frame
   // with auto layout around the text, so that the label in Figma grows together with the frame.
@@ -728,28 +736,34 @@ function visit(
       // would wrap differently. A word wider than the box is let past the edge by the browser but broken by
       // Figma, so then the width follows the text. A line truncated with an ellipsis holds the box width: sized
       // by text, the layer would be wider by the whole truncated part.
-      const truncated = !multiline && isEllipsis(style) && textBox.w > box.w + 0.5
+      const truncated = !multiline && isEllipsis(style) && textBox.w > box.w + OVERFLOW_PX
       const width = multiline ? Math.max(box.w, textBox.w) : truncated ? box.w : Math.min(box.w, textBox.w) || box.w
       const x = multiline && textBox.w > box.w ? round(box.x + textBox.x) : box.x
-      return textNode(
-        inner,
-        style,
-        text,
-        { x, y: box.y, w: width, h: textBox.h || box.h },
-        path,
-        aligned || multiline || truncated,
-        style.display === 'inline',
-      )
+      // A single line holds its line box: for a block line that is the element box, for an inline element or
+      // a line centered in a taller box it is the glyphs widened by the leading.
+      const layerBox = multiline
+        ? { x, y: box.y, w: width, h: textBox.h || box.h }
+        : {
+            ...lineBox(
+              textBox.h > 0 ? { ...textBox, x: box.x + textBox.x, y: box.y + textBox.y } : box,
+              textStyleOf(style, inner.scale).lineHeightPx,
+              inner.scale,
+            ),
+            x,
+            w: width,
+          }
+      return textNode(inner, style, text, layerBox, path, aligned || multiline || truncated)
     }
     const frame = frameNode(inner, element, style, box, path, name, warnings, [])
     const content = contentBox(style, box)
     // A line with an ellipsis (a chip label in a narrow cell) holds the content area width and is truncated.
-    const cut = !multiline && isEllipsis(style) && textBox.w > content.w + 0.5
+    const cut = !multiline && isEllipsis(style) && textBox.w > content.w + OVERFLOW_PX
+    const line = lineBox(textBox, textStyleOf(style, inner.scale).lineHeightPx, inner.scale)
     const layerBox = multiline
       ? { ...textBox, x: Math.min(textBox.x, content.x), w: Math.max(textBox.w, content.w) }
       : cut
-        ? { ...textBox, x: content.x, w: content.w }
-        : textBox
+        ? { ...line, x: content.x, w: content.w }
+        : line
     frame.children.push(textNode(inner, style, text, layerBox, `${path}/0`, multiline || cut))
     frame.layout = isFlex(style.display) ? flexLayout(style, [layerBox]) : blockLayout(style)
     frame.layout = absorbOffsets(frame.layout, [layerBox], box)
@@ -817,17 +831,18 @@ function visit(
       // A multiline piece of text wraps by the element's content width, not by its own longest line; a line
       // with an ellipsis holds the content area width.
       const multiline = textBox.h > lineHeight * 1.5
-      const cut = !multiline && isEllipsis(style) && textBox.x + textBox.w > content.x + content.w + 0.5
+      const cut = !multiline && isEllipsis(style) && textBox.x + textBox.w > content.x + content.w + OVERFLOW_PX
+      const line = lineBox(textBox, lineHeight, inner.scale)
       const layerBox = multiline
         ? { ...textBox, x: Math.min(textBox.x, content.x), w: Math.max(textBox.w, content.w) }
         : cut
-          ? { ...textBox, w: Math.max(1, round(content.x + content.w - textBox.x)) }
-          : textBox
+          ? { ...line, w: Math.max(1, round(content.x + content.w - textBox.x)) }
+          : line
       children.push(
         textNode(
           inner,
           style,
-          (node.textContent ?? '').replace(/\s+/g, ' ').trim(),
+          layerText(node.textContent ?? '', style),
           layerBox,
           `${path}/t${index}`,
           multiline || cut,
@@ -1010,17 +1025,23 @@ function alignedLine(
   warnings: string[],
 ): IFrameNode {
   const frame = frameNode(ctx, element, style, box, path, name, warnings, [])
-  const top = Math.max(0, round(textBox.y))
+  const line = lineBox(textBox, textStyleOf(style, ctx.scale).lineHeightPx, ctx.scale)
+  const top = Math.max(0, round(line.y))
+  // A line that does not fit is start-aligned by CSS whatever `text-align` says and cut with an ellipsis at the
+  // end of the box; centered, it would overflow both edges and lose its first letters to the clip.
+  const content = contentBox(style, box)
+  const cut = isEllipsis(style) && textBox.w > content.w + OVERFLOW_PX
   frame.layout = {
     mode: 'row',
     gap: 0,
     padding: [top, 0, 0, 0],
-    justify: /center/.test(style.textAlign) ? 'center' : /^(right|end)$/.test(style.textAlign) ? 'max' : 'min',
+    justify:
+      !cut && /center/.test(style.textAlign) ? 'center' : !cut && /^(right|end)$/.test(style.textAlign) ? 'max' : 'min',
     align: 'min',
     wrap: false,
   }
-  frame.sizing = { w: 'fixed', h: box.h - (top + textBox.h) > 1 ? 'fixed' : 'hug' }
-  frame.children = [textNode(ctx, style, text, textBox, `${path}/0`, false)]
+  frame.sizing = { w: 'fixed', h: box.h - (top + line.h) > 1 ? 'fixed' : 'hug' }
+  frame.children = [textNode(ctx, style, text, cut ? { ...line, x: content.x, w: content.w } : line, `${path}/0`, cut)]
   return frame
 }
 

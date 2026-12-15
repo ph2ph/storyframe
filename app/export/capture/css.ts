@@ -277,3 +277,11 @@ export function firstFamily(fontFamily: string | null | undefined): string {
     .trim()
     .replace(/^["']|["']$/g, '')
 }
+
+/** `white-space` values that keep spaces as written (a chip label `"ID: "` before the value). */
+const KEEPS_SPACES = /^(pre|pre-wrap|break-spaces)$/
+
+/** Text of a layer as the browser shows it: spaces collapse and trim unless `white-space` keeps them. */
+export function layerText(raw: string, style: CSSStyleDeclaration): string {
+  return KEEPS_SPACES.test(style.whiteSpace) ? raw : raw.replace(/\s+/g, ' ').trim()
+}

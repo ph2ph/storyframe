@@ -42,7 +42,10 @@ export function uniformGap(boxes: IBox[], horizontal: boolean): number | null {
   for (let i = 1; i < boxes.length; i += 1) {
     const prev = boxes[i - 1]
     const next = boxes[i]
-    gaps.push(horizontal ? next.x - (prev.x + prev.w) : next.y - (prev.y + prev.h))
+    const gap = horizontal ? next.x - (prev.x + prev.w) : next.y - (prev.y + prev.h)
+    // Boxes measured to hundredths touch with a gap of -0.01 (a line 21.34 tall, the next text at 21.33): up to
+    // half a pixel is rounding, beyond that the children overlap.
+    gaps.push(gap < 0 && gap > -0.5 ? 0 : gap)
   }
   const first = gaps[0]
   if (gaps.some((gap) => Math.abs(gap - first) > 1 || gap < 0)) return null
@@ -227,4 +230,20 @@ export function absorbEdgeMargins(
     if (horizontal) layout.padding[1] = Math.max(0, layout.padding[1] + end)
     else layout.padding[2] = Math.max(0, layout.padding[2] + end)
   }
+}
+
+/**
+ * The box of one line of text. A range covers the glyphs; the line differs from them by the leading. Blink puts
+ * the leading half rounded down above the glyphs (3 px of 3.08 in a chip label, 0 px of 0.88 in a Chip), so the
+ * line top is the glyph top minus that whole number of CSS pixels; Figma lays the glyphs in a line of the same
+ * height. A layer placed by the glyph top drifts down in Figma; one placed by half the leading misses by up to a
+ * pixel and breaks the stacks and gaps measured from it. With glyphs taller than the line (`leading-none`) the
+ * half is negative and the line top lies below the glyph top. `scale` is the zoom of the story: the rounding is
+ * in CSS pixels.
+ */
+export function lineBox(textBox: IBox, lineHeight: number, scale = 1): IBox {
+  if (textBox.h <= 0 || Math.abs(textBox.h - lineHeight) < 0.01) return textBox
+  const round = (value: number) => Math.round(value * 100) / 100
+  const above = Math.floor((lineHeight - textBox.h) / 2 / scale + 0.001) * scale
+  return { ...textBox, y: round(textBox.y - above), h: round(lineHeight) }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { absorbOffsets, flexLayout, gapsVary, uniformGap, unstretched, wrapGaps } from './layout.ts'
+import { absorbOffsets, flexLayout, gapsVary, lineBox, uniformGap, unstretched, wrapGaps } from './layout.ts'
 import type { TLayout } from './types.ts'
 
 const flow = (
@@ -146,5 +146,49 @@ describe('layout gaps', () => {
     expect(
       flexLayout(style({ flexDirection: 'row', flexWrap: 'wrap', columnGap: '0px', rowGap: '0px' }), boxes),
     ).toEqual({ mode: 'none' })
+  })
+})
+
+describe('line box', () => {
+  it('puts the leading half rounded down above the glyphs, as Blink does', () => {
+    // CriteriaSearchField label: 15 px of glyphs in a 21.16 px line, 3 px above (half is 3.08).
+    expect(lineBox({ x: 8, y: 2.42, w: 17, h: 15 }, 21.16)).toEqual({ x: 8, y: -0.58, w: 17, h: 21.16 })
+    // IconButton caption: 17 px of glyphs in a 19.92 px line, 1 px above (half is 1.46).
+    expect(lineBox({ x: 0, y: 33, w: 41, h: 17 }, 19.92)).toEqual({ x: 0, y: 32, w: 41, h: 19.92 })
+    // Chip label: half is 0.875, the glyphs start at the line top.
+    expect(lineBox({ x: 6, y: 0, w: 24, h: 17 }, 18.75)).toEqual({ x: 6, y: 0, w: 24, h: 18.75 })
+  })
+
+  it('puts the line below the glyph top when the glyphs are taller than the line', () => {
+    // Inter 24 px with leading-none: 29 px of glyphs in a 24 px line, half is -2.5, rounded down to -3.
+    expect(lineBox({ x: 0, y: -3, w: 100, h: 29 }, 24)).toEqual({ x: 0, y: 0, w: 100, h: 24 })
+  })
+
+  it('rounds in CSS pixels in a zoomed story', () => {
+    // The same caption at half size: 1 CSS pixel above is 0.5 on screen.
+    expect(lineBox({ x: 0, y: 16.5, w: 20, h: 8.5 }, 9.96, 0.5)).toEqual({ x: 0, y: 16, w: 20, h: 9.96 })
+  })
+
+  it('keeps a box that is already the line or has no height', () => {
+    expect(lineBox({ x: 0, y: 0, w: 40, h: 20 }, 20)).toEqual({ x: 0, y: 0, w: 40, h: 20 })
+    expect(lineBox({ x: 0, y: 0, w: 40, h: 0 }, 20)).toEqual({ x: 0, y: 0, w: 40, h: 0 })
+  })
+})
+
+describe('uniform gap of touching boxes', () => {
+  it('reads a gap of a few hundredths below zero as touching', () => {
+    const boxes = [
+      { x: 0, y: 0, w: 111, h: 21.34 },
+      { x: 0, y: 21.33, w: 110, h: 19.68 },
+    ]
+    expect(uniformGap(boxes, false)).toBe(0)
+  })
+
+  it('still sees an overlap of half a pixel or more', () => {
+    const boxes = [
+      { x: 0, y: 0, w: 32, h: 32 },
+      { x: 0, y: 31.4, w: 41, h: 19.92 },
+    ]
+    expect(uniformGap(boxes, false)).toBeNull()
   })
 })

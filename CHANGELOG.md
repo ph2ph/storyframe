@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Text layers are placed by the line, not by the glyphs. The export measured a text by its range, which covers only
+the glyphs, while a Figma text layer is as tall as its line; with a line height well above the font's own (MUI
+buttons at 1.75, Roboto body1 at 24/16) the Figma line drifted down, and in a stack every next text drifted further.
+The line top is the glyph top minus the leading half rounded down to whole CSS pixels, as Blink lays it out.
+
+- Every single-line text layer has the box of its line: in an element with only text, in a frame around a text, in a
+  piece of mixed content and in a centered or right-aligned line. The workaround that set the line height of an
+  inline element to its glyph height is gone, so such a text binds to its text style again.
+- Spaces are kept as written when `white-space` keeps them (`pre`, `pre-wrap`, `break-spaces`): a label `"ID: "`
+  before the value keeps its space.
+- A line wider than its box with `text-overflow: ellipsis` is start-aligned and cut with an ellipsis whatever its
+  `text-align`, as in CSS; centered, it overflowed both edges in Figma and lost its first letters. Any overflow
+  counts, not only one above half a pixel.
+
 ## 0.2.0, 2026-12-15
 
 The export format gains optional fields and stays at schema 2: an export of this version is read by the plugin
