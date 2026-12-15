@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0, 2026-12-15
 
 The export format gains optional fields and stays at schema 2: an export of this version is read by the plugin
 of 0.1, without the new behavior.
