@@ -319,5 +319,10 @@ export async function openStory(cdp: ICdp, tab: ITab, origin: string, storyId: s
   })
   if (errorText) throw new Error(`${label}: ${errorText}`)
   await loaded
-  await evaluate(tab, settle, [TIMEOUT_MS, QUIET_MS], label)
+  await settleStory(tab, label)
+}
+
+/** Waits until the story open in the tab settles: the `finished` phase, a pause in the DOM, fonts, two frames. */
+export function settleStory(tab: ITab, label: string): Promise<void> {
+  return evaluate(tab, settle, [TIMEOUT_MS, QUIET_MS], label)
 }

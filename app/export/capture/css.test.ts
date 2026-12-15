@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   brighten,
+  clipsContent,
   colorKey,
   firstFamily,
   isCollapsedTransform,
@@ -135,5 +136,22 @@ describe('layer text', () => {
     expect(layerText('ID: ', style('pre'))).toBe('ID: ')
     expect(layerText('a  b', style('pre-wrap'))).toBe('a  b')
     expect(layerText(' x ', style('break-spaces'))).toBe(' x ')
+  })
+})
+
+describe('content clipping', () => {
+  const style = (overflowX: string, overflowY: string) => ({ overflowX, overflowY }) as CSSStyleDeclaration
+
+  it('clips when either axis is not visible: the shorthand of differing axes matches no single keyword', () => {
+    expect(clipsContent(style('visible', 'visible'))).toBe(false)
+    expect(clipsContent(style('hidden', 'hidden'))).toBe(true)
+    // A drawer that scrolls vertically and hides the horizontal overflow: `overflow: hidden auto`.
+    expect(clipsContent(style('hidden', 'auto'))).toBe(true)
+    expect(clipsContent(style('visible', 'scroll'))).toBe(true)
+  })
+
+  it('takes the list of clipping values', () => {
+    expect(clipsContent(style('auto', 'auto'), ['hidden', 'clip'])).toBe(false)
+    expect(clipsContent(style('clip', 'visible'), ['hidden', 'clip'])).toBe(true)
   })
 })

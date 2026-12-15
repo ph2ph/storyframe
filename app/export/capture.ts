@@ -10,7 +10,15 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { build } from 'esbuild'
-import { evaluate, launchChrome, openStory, openTab, serveStatic, type ITab } from '../lib/storybook-shots.ts'
+import {
+  evaluate,
+  launchChrome,
+  openStory,
+  openTab,
+  serveStatic,
+  settleStory,
+  type ITab,
+} from '../lib/storybook-shots.ts'
 import { DARK_COPY, DARK_MATTE } from './capture/types.ts'
 import type { ICaptureResult } from './capture/walk.ts'
 import { findRootSelector } from './discover.ts'
@@ -61,9 +69,9 @@ export interface IShootJob {
    */
   darkShots?: boolean
   /**
-   * The story has a `play` scenario: it is opened anew in each mode, so the scenario runs again and the frame holds
-   * its final state in both. Switching the mode in place would re-render the story, and a theme decorator that
-   * remounts it would bring back the state before the scenario.
+   * The story has a `play` scenario, and the frame holds the state the scenario ends with. The scenario is played
+   * again in the second mode, and in the first one as well when its clicks left a keyboard focus (see
+   * `leftKeyboardFocus`). The args are not reset after the scenario: a scenario may end by updating them.
    */
   replay?: boolean
 }
@@ -101,7 +109,11 @@ interface IStorybookPreview {
 }
 
 /** The tab's `window` with the Storybook preview. */
-type TPreviewWindow = Window & { __STORYBOOK_PREVIEW__: IStorybookPreview }
+type TPreviewWindow = Window & {
+  __STORYBOOK_PREVIEW__: IStorybookPreview
+  /** What `INPUT_TRACKER` records: the kind of the last synthetic input before focus last moved. */
+  __storyframeInput?: { focus: 'pointer' | 'keyboard' | null }
+}
 
 /** A capture tab and the story and mode open in it. */
 interface ISlot {
@@ -349,6 +361,56 @@ const FREEZE_MOTION = `document.addEventListener('DOMContentLoaded', () => {
   document.head.append(style)
 })`
 
+/**
+ * Records which synthetic input came last before focus moved. A `play` scenario clicks and types with untrusted
+ * events (`userEvent`), and they do not change how the browser shows focus: after a synthetic click the focused
+ * control still matches `:focus-visible`, as after Tab.
+ */
+const INPUT_TRACKER = `(() => {
+  const state = { focus: null }
+  let last = null
+  const mark = (kind) => (event) => {
+    if (!event.isTrusted) last = kind
+  }
+  window.addEventListener('pointerdown', mark('pointer'), true)
+  window.addEventListener('mousedown', mark('pointer'), true)
+  window.addEventListener('keydown', mark('keyboard'), true)
+  window.addEventListener('focusin', () => {
+    state.focus = last
+  }, true)
+  window.__storyframeInput = state
+})()`
+
+/** Id of the element the trusted click of `switchToPointer` lands on. */
+const POINTER_TARGET = 'storyframe-pointer-target'
+
+/**
+ * The scenario ended with focus that a click put on a control, and the control shows it as keyboard focus: a
+ * focus ring, the pulsing wave of a MUI radio, the highlighted first item of a menu. A person who clicks with a
+ * mouse sees none of that. A text field is left alone: it shows focus the same way after a click and after Tab.
+ */
+function leftKeyboardFocus(win: TPreviewWindow): boolean {
+  const active = win.document.activeElement
+  if (!active || active === win.document.body || win.__storyframeInput?.focus !== 'pointer') return false
+  const typesText =
+    active.matches('textarea, [contenteditable]:not([contenteditable="false"])') ||
+    (active.matches('input') &&
+      !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/i.test(active.getAttribute('type') ?? ''))
+  return !typesText && active.matches(':focus-visible')
+}
+
+function addPointerTarget(win: Window, id: string) {
+  const target = win.document.createElement('button')
+  target.id = id
+  target.style.cssText =
+    'position:fixed;left:0;top:0;width:4px;height:4px;margin:0;padding:0;border:0;opacity:0;z-index:2147483647'
+  win.document.documentElement.append(target)
+}
+
+function removePointerTarget(win: Window, id: string) {
+  win.document.getElementById(id)?.remove()
+}
+
 export async function createCaptureSession({
   staticDir,
   tabs = 4,
@@ -365,6 +427,7 @@ export async function createCaptureSession({
     const tab = await openTab(chrome.cdp, VIEWPORT, { newWindow: true })
     await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: converter })
     await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: FREEZE_MOTION })
+    await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: INPUT_TRACKER })
     await tab.send('DOM.enable')
     await tab.send('CSS.enable')
     pool.push({ tab, storyId: null, mode: null })
@@ -396,6 +459,26 @@ export async function createCaptureSession({
       [],
       'pseudo',
     )
+  }
+
+  /**
+   * Switches the page to the pointer: one trusted click on a helper element. From then on focus that a script
+   * moves (and `userEvent` moves it with `focus()`) is shown as after a mouse click, until the page is reloaded.
+   * The pointer then leaves the page, so nothing stays hovered.
+   */
+  async function switchToPointer(tab: ITab, label: string) {
+    await evaluate(tab, addPointerTarget, [POINTER_TARGET], label)
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await tab.send('Input.dispatchMouseEvent', { type, x: 2, y: 2, button: 'left', clickCount: 1 })
+    }
+    await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: -10, y: -10 })
+    await evaluate(tab, removePointerTarget, [POINTER_TARGET], label)
+  }
+
+  /** Plays the scenario of the open story again from its initial args and waits until the page settles. */
+  async function replayStory(tab: ITab, storyId: string, label: string) {
+    await evaluate(tab, updateArgs, [storyId, {}, RENDER_TIMEOUT_MS, true], label)
+    await settleStory(tab, label)
   }
 
   /** A tab with the story open in the wanted mode; one story per tab to avoid reloads. */
@@ -453,8 +536,16 @@ export async function createCaptureSession({
       const slot = pool[slotIndex % pool.length]
       const results: Record<string, TSampleCapture> = {}
       for (const mode of MODES) {
-        if (replay && slot.mode !== mode) slot.storyId = null
+        const opened = slot.storyId !== storyId
         await prepare(slot, storyId, mode)
+        if (replay) {
+          const label = `${storyId} (${mode})`
+          // The page opens with the scenario played once. In the mode switched in place it has to be played
+          // again: the switch re-renders the story, and what is left of its state depends on the decorator.
+          const keyboardFocus = opened && (await evaluate(slot.tab, leftKeyboardFocus, [], label))
+          if (keyboardFocus) await switchToPointer(slot.tab, label)
+          if (!opened || keyboardFocus) await replayStory(slot.tab, storyId, label)
+        }
         let previousStateful = null
         for (const sample of samples) {
           const label = `${storyId} ${sample.key} (${mode})`
@@ -465,7 +556,10 @@ export async function createCaptureSession({
           previousStateful = stateful
           const state = sample.state ?? {}
           const attempt = async (withRemount: boolean) => {
-            await evaluate(slot.tab, updateArgs, [storyId, sample.args, RENDER_TIMEOUT_MS, withRemount], label)
+            // After a scenario the args stay as it left them; a remount plays it again from the initial ones.
+            if (!replay || withRemount) {
+              await evaluate(slot.tab, updateArgs, [storyId, sample.args, RENDER_TIMEOUT_MS, withRemount], label)
+            }
             const forced = state.pseudo?.length ? await forcePseudo(slot.tab, root, state.pseudo) : null
             if (state.focus) await evaluate(slot.tab, focusWithin, [root], label)
             try {

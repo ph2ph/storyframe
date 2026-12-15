@@ -8,11 +8,16 @@ import type { IBox, TLayout } from './types.ts'
 
 const JUSTIFY: Record<string, 'min' | 'center' | 'max' | 'space-between'> = {
   'flex-start': 'min',
+  'flow-start': 'min',
+  'self-start': 'min',
   start: 'min',
   normal: 'min',
+  stretch: 'min',
   left: 'min',
   center: 'center',
   'flex-end': 'max',
+  'flow-end': 'max',
+  'self-end': 'max',
   end: 'max',
   right: 'max',
   'space-between': 'space-between',
@@ -22,13 +27,37 @@ const JUSTIFY: Record<string, 'min' | 'center' | 'max' | 'space-between'> = {
 
 const ALIGN: Record<string, 'min' | 'center' | 'max' | 'baseline' | 'stretch'> = {
   'flex-start': 'min',
+  'flow-start': 'min',
+  'self-start': 'min',
   start: 'min',
   center: 'center',
+  'anchor-center': 'center',
   'flex-end': 'max',
+  'flow-end': 'max',
+  'self-end': 'max',
   end: 'max',
   baseline: 'baseline',
   normal: 'stretch',
   stretch: 'stretch',
+}
+
+/**
+ * The alignment keyword of a computed `justify-content` or `align-items` without its modifiers (`safe center`,
+ * `unsafe end`, `first baseline`, `last baseline`). The keyword itself depends on the browser version: Chrome
+ * 158 serializes `flex-start` and `flex-end` as `flow-start` and `flow-end`, earlier versions keep them. An unknown
+ * keyword falls back to the start, and then a row pressed to the end is exported with its free space as padding
+ * and wraps in Figma on the first wider glyph.
+ */
+export function alignmentKeyword(value: string): string {
+  return value.trim().replace(/^(safe|unsafe|first|last)\s+/, '')
+}
+
+export function justifyOf(value: string): 'min' | 'center' | 'max' | 'space-between' {
+  return JUSTIFY[alignmentKeyword(value)] ?? 'min'
+}
+
+export function alignOf(value: string): 'min' | 'center' | 'max' | 'baseline' | 'stretch' {
+  return ALIGN[alignmentKeyword(value)] ?? 'stretch'
 }
 
 export function isFlex(display: string): boolean {
@@ -143,8 +172,8 @@ export function flexLayout(style: CSSStyleDeclaration, childBoxes: IBox[], size?
     mode: horizontal ? 'row' : 'column',
     gap: measured ?? cssGap,
     padding,
-    justify: JUSTIFY[style.justifyContent] ?? 'min',
-    align: ALIGN[style.alignItems] ?? 'stretch',
+    justify: justifyOf(style.justifyContent),
+    align: alignOf(style.alignItems),
     wrap,
     ...(crossGap !== undefined ? { crossGap } : {}),
   }

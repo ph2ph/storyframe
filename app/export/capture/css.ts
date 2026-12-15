@@ -285,3 +285,12 @@ const KEEPS_SPACES = /^(pre|pre-wrap|break-spaces)$/
 export function layerText(raw: string, style: CSSStyleDeclaration): string {
   return KEEPS_SPACES.test(style.whiteSpace) ? raw : raw.replace(/\s+/g, ' ').trim()
 }
+
+/**
+ * The element clips its content: an `overflow` other than `visible` on either axis. The computed shorthand
+ * lists both axes when they differ (`hidden auto` of a drawer that scrolls only vertically) and matches no single
+ * keyword, so the axes are read one by one. Figma has one clip flag for both axes.
+ */
+export function clipsContent(style: CSSStyleDeclaration, values = ['hidden', 'clip', 'auto', 'scroll']): boolean {
+  return values.includes(style.overflowX) || values.includes(style.overflowY)
+}

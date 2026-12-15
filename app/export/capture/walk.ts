@@ -6,6 +6,7 @@
 
 import {
   brighten,
+  clipsContent,
   firstFamily,
   isCollapsedTransform,
   isTransparent,
@@ -147,6 +148,29 @@ export function layerName(element: Element, fallback: string): string {
 }
 
 /** Element hidden by clipping to zero: the "visually hidden" technique (screen reader labels, hidden inputs). */
+/**
+ * The element the content of a story starts with: down from `root` while the element only wraps a single visible
+ * child element. An element with text of its own is content, not a wrapper: a button is its label next to the one
+ * child element it has, the container of the press wave, and descending into that container left the frame of a
+ * story with a single button empty.
+ */
+export function descendToContent(root: Element): Element {
+  let element = root
+  for (;;) {
+    const ownText = [...element.childNodes].some(
+      (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').trim() !== '',
+    )
+    if (ownText) return element
+    const visible = [...element.children].filter((child) => {
+      if (['SCRIPT', 'STYLE', 'TEMPLATE'].includes(child.tagName)) return false
+      const rect = child.getBoundingClientRect()
+      return rect.width > 0 || rect.height > 0
+    })
+    if (visible.length !== 1) return element
+    element = visible[0]
+  }
+}
+
 function isClippedAway(style: CSSStyleDeclaration): boolean {
   return /^rect\(0px,? 0px,? 0px,? 0px\)$/.test(style.clip) || /^inset\((50|100)%\)$/.test(style.clipPath)
 }
@@ -322,15 +346,18 @@ function textNode(
   return node
 }
 
-/** Single-line ellipsis truncation (`text-overflow: ellipsis` with `overflow: hidden`). */
 /**
  * Text wider than its box by more than this is cut with an ellipsis. The browser cuts at any overflow (a field
  * name 0.41 px wider than its span already ends with an ellipsis); the margin only absorbs rounding.
  */
 const OVERFLOW_PX = 0.05
 
+/**
+ * Single-line ellipsis truncation: `text-overflow: ellipsis` with an inline-axis `overflow` that is not `visible`.
+ * The inline axis alone decides: `overflow-x: hidden` with a scrolling block axis still cuts the line.
+ */
 function isEllipsis(style: CSSStyleDeclaration): boolean {
-  return style.textOverflow === 'ellipsis' && (style.overflow === 'hidden' || style.overflow === 'clip')
+  return style.textOverflow === 'ellipsis' && ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowX)
 }
 
 function svgNode(
@@ -1078,7 +1105,7 @@ function frameNode(
     stroke: strokeOf(ctx, style),
     radius: radiusOf(style, box),
     effects: effectsOf(style),
-    clip: ['hidden', 'clip', 'auto', 'scroll'].includes(style.overflow),
+    clip: clipsContent(style),
     children,
   }
   const opacity = parseFloat(style.opacity)
@@ -1127,7 +1154,7 @@ function inheritAppearance(ctx: IWalkContext, root: Element, tree: IFrameNode): 
           ...radius,
           values: radius.values.map((value) => Math.max(0, value - inset)) as typeof radius.values,
         }
-        if (['hidden', 'clip'].includes(style.overflow)) tree.clip = true
+        if (clipsContent(style, ['hidden', 'clip'])) tree.clip = true
       }
     }
     // An ancestor carries the border and shadow outside the root box: inside the border they are not carried over.

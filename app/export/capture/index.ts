@@ -4,7 +4,7 @@
  */
 
 import { CONTENT_ROOT } from './types.ts'
-import { captureElement, stageRect, visibleOverlays, type ICaptureResult } from './walk.ts'
+import { captureElement, descendToContent, stageRect, visibleOverlays, type ICaptureResult } from './walk.ts'
 
 declare global {
   interface Window {
@@ -23,20 +23,12 @@ declare global {
 const STORYBOOK_ROOTS = ['storybook-root', 'storybook-docs', 'root']
 
 /**
- * Story content without wrappers: from the Storybook root downwards while the element has exactly one visible
- * child. Depends neither on the catalog decorator nor on the component library.
+ * Story content without wrappers: from the Storybook root downwards while the element is a wrapper, that is, has
+ * exactly one visible child element and no text of its own. Depends neither on the catalog decorator nor on the
+ * component library.
  */
 function contentRoot(doc: Document): Element | null {
-  let element: Element = doc.getElementById('storybook-root') ?? doc.getElementById('root') ?? doc.body
-  for (;;) {
-    const visible = [...element.children].filter((child) => {
-      if (['SCRIPT', 'STYLE', 'TEMPLATE'].includes(child.tagName)) return false
-      const rect = child.getBoundingClientRect()
-      return rect.width > 0 || rect.height > 0
-    })
-    if (visible.length !== 1) return element
-    element = visible[0]
-  }
+  return descendToContent(doc.getElementById('storybook-root') ?? doc.getElementById('root') ?? doc.body)
 }
 
 function find(selector: string): Element | null {

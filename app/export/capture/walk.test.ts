@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
-import { layerName, signatureOf, syncGeneratedClasses } from './walk.ts'
+import { descendToContent, layerName, signatureOf, syncGeneratedClasses } from './walk.ts'
 
 function element(classes: string): Element {
   const node = document.createElement('div')
@@ -38,5 +38,33 @@ describe('generated classes', () => {
 
     expect(layerName(element('sb-jm5m7y MuiDialogTitle-root'), 'div')).toBe('DialogTitle')
     expect(layerName(element('sb-jm5m7y'), 'div')).toBe('div')
+  })
+})
+
+describe('content root of a story', () => {
+  /** jsdom lays nothing out: every element of the fixture is given a box, except the ones marked as empty. */
+  function mount(html: string): Element {
+    const root = document.createElement('div')
+    root.innerHTML = html
+    for (const node of [root, ...root.querySelectorAll('*')]) {
+      const size = node.hasAttribute('data-empty') ? 0 : 10
+      node.getBoundingClientRect = () => ({ width: size, height: size }) as DOMRect
+    }
+    return root
+  }
+
+  it('goes down through wrappers with a single visible child', () => {
+    const root = mount('<div id="decorator"><div id="stack"><p>One</p><p>Two</p></div><style></style></div>')
+    expect(descendToContent(root).id).toBe('stack')
+  })
+
+  it('stops at an element with text of its own: a button is not a wrapper of its press wave', () => {
+    const root = mount('<div><button id="button">Save<span class="ripple"></span></button></div>')
+    expect(descendToContent(root).id).toBe('button')
+  })
+
+  it('whitespace between tags is not text, an invisible child is not a child', () => {
+    const root = mount('<div id="a">\n  <div id="b"><i data-empty></i><span id="c">Text</span></div>\n</div>')
+    expect(descendToContent(root).id).toBe('c')
   })
 })

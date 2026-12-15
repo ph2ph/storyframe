@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+Stories with a `play` scenario, which 0.2.1 started to export, showed what the rules for a story root and for focus
+had missed, and a browser update showed a gap in reading alignment.
+
+- The content root of a story stops at an element with text of its own. The descent through wrappers counted only
+  child elements: a story with a single button went down into the one child element the button has, the container
+  of its press wave, and the frame came out as an empty box without the label.
+- Focus after a scenario is shown as after a mouse click. `userEvent` clicks with untrusted events, the browser stays
+  in its keyboard modality through them, and the clicked control matched `:focus-visible`: a MUI radio was exported
+  with the pulsing wave of keyboard focus, a menu with its first item highlighted. When the last focus came from a
+  synthetic click, the page gets one trusted click (CDP) and the scenario is played again. A text field and a
+  scenario that moves focus with the keyboard are left as they are.
+- The args are not reset after a scenario, so a scenario that ends by updating them keeps its result. In the second
+  mode the scenario is played again in place instead of reloading the page.
+- `justify-content` and `align-items` are read by their keyword in any spelling. Chrome 158 serializes `flex-start`
+  and `flex-end` as `flow-start` and `flow-end`; the unknown keyword fell back to the start, a row pressed to the end
+  was exported with its free space as padding, and a wrapping one (dialog actions) broke into two lines in Figma on
+  the first wider glyph. `safe`, `unsafe`, `first` and `last` modifiers are dropped.
+- A frame clips when either axis of `overflow` is not `visible`. The computed shorthand of differing axes
+  (`hidden auto` of a drawer that scrolls vertically) matched no keyword, and the scrolled content spilled out of
+  the frame. An ellipsis is read from the inline axis alone.
+
 ## 0.2.1, 2026-12-15
 
 Text layers are placed by the line, not by the glyphs. The export measured a text by its range, which covers only

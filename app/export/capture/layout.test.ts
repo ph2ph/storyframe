@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { absorbOffsets, flexLayout, gapsVary, lineBox, uniformGap, unstretched, wrapGaps } from './layout.ts'
+import {
+  absorbOffsets,
+  alignOf,
+  flexLayout,
+  gapsVary,
+  justifyOf,
+  lineBox,
+  uniformGap,
+  unstretched,
+  wrapGaps,
+} from './layout.ts'
 import type { TLayout } from './types.ts'
 
 const flow = (
@@ -190,5 +200,47 @@ describe('uniform gap of touching boxes', () => {
       { x: 0, y: 31.4, w: 41, h: 19.92 },
     ]
     expect(uniformGap(boxes, false)).toBeNull()
+  })
+})
+
+describe('alignment keywords', () => {
+  it('reads the keywords of every browser version: flex-end is flow-end in Chrome 158', () => {
+    expect(justifyOf('flex-end')).toBe('max')
+    expect(justifyOf('flow-end')).toBe('max')
+    expect(justifyOf('flow-start')).toBe('min')
+    expect(alignOf('flow-start')).toBe('min')
+    expect(alignOf('flow-end')).toBe('max')
+    expect(alignOf('flex-start')).toBe('min')
+  })
+
+  it('drops the overflow and baseline modifiers', () => {
+    expect(justifyOf('safe center')).toBe('center')
+    expect(justifyOf('unsafe end')).toBe('max')
+    expect(alignOf('first baseline')).toBe('baseline')
+    expect(alignOf('last baseline')).toBe('baseline')
+  })
+
+  it('an unknown keyword is the default of the property', () => {
+    expect(justifyOf('whatever')).toBe('min')
+    expect(alignOf('whatever')).toBe('stretch')
+  })
+
+  it('a wrapping row pressed to the end keeps its free space instead of turning it into padding', () => {
+    // DialogActions of a 358 px dialog: two buttons at the right edge, 24 px of padding on both sides.
+    const boxes = [box(136.55, 8, 83.7, 32), box(228.25, 8, 105.75, 32)]
+    const css = style({
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      columnGap: '8px',
+      rowGap: '8px',
+      paddingTop: '8px',
+      paddingRight: '24px',
+      paddingBottom: '20px',
+      paddingLeft: '24px',
+      justifyContent: 'flow-end',
+      alignItems: 'center',
+    })
+    const layout = absorbOffsets(flexLayout(css, boxes, box(0, 0, 358, 60)), boxes, { w: 358, h: 60 })
+    expect(layout).toMatchObject({ mode: 'row', justify: 'max', align: 'center', wrap: true, padding: [8, 24, 20, 24] })
   })
 })
