@@ -34,6 +34,8 @@ of 0.1, without the new behavior.
   (`DARK_COPY`, `darkCopyId`) and the matte of dark screenshots (`DARK_MATTE`). `export --shots <folder> --dark`
   takes dark references of the variants into `<set>@dark`, `emulate --dark` draws the copies, `compare` lays the
   pairs of such folders over the dark matte.
+- A minimum width or height the browser leaves unresolved (`min(170px, 100%)`, `min-content`) is no longer
+  exported as `0`: a frame keeps only a minimum in pixels above zero.
 - Export report: every literal color pair lists all its sets and stories (`owners`) and the reason when the
   configuration allows it (`allowed`); the command prints how many pairs are undecided. A configuration pair
   that no longer occurs is a warning.

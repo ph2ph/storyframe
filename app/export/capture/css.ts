@@ -78,6 +78,17 @@ export function parsePx(value: string | null | undefined): number {
   return Number.isFinite(number) ? Math.round(number * 100) / 100 : 0
 }
 
+/**
+ * A computed `min-width` or `min-height` a Figma frame can keep: pixels above zero. The browser leaves `auto`,
+ * keywords (`min-content`) and functions with a percentage (`min(170px, 100%)`) unresolved; such a minimum
+ * depends on the parent and the frame gets none.
+ */
+export function minSizeOf(value: string): number | undefined {
+  if (!/^\d+(\.\d+)?px$/.test(value)) return undefined
+  const px = parsePx(value)
+  return px > 0 ? px : undefined
+}
+
 /** Splits a CSS list by top-level commas (commas inside `rgba()` do not count). */
 export function splitTopLevel(input: string, separator = ','): string[] {
   const parts: string[] = []

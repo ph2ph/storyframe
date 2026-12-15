@@ -4,6 +4,7 @@ import {
   colorKey,
   firstFamily,
   isCollapsedTransform,
+  minSizeOf,
   parseBackdropBlur,
   parseBoxShadow,
   parseBrightness,
@@ -105,5 +106,18 @@ describe('CSS parsing', () => {
     expect(parseRepeatingLinearGradient('repeating-linear-gradient(90deg, #000, #fff 1px)', 2000, 10)).toBeNull()
     expect(parseRepeatingLinearGradient('linear-gradient(90deg, #000, #fff)', 20, 10)).toBeNull()
     expect(parseLinearGradient('repeating-linear-gradient(90deg, #000, #fff 4px)')).toBeNull()
+  })
+})
+
+describe('minimum size', () => {
+  it('keeps pixels above zero and drops what the browser leaves unresolved', () => {
+    expect(minSizeOf('170px')).toBe(170)
+    expect(minSizeOf('0.5px')).toBe(0.5)
+    expect(minSizeOf('0px')).toBeUndefined()
+    expect(minSizeOf('auto')).toBeUndefined()
+    expect(minSizeOf('50%')).toBeUndefined()
+    expect(minSizeOf('min-content')).toBeUndefined()
+    expect(minSizeOf('min(170px, 100%)')).toBeUndefined()
+    expect(minSizeOf('calc(100% - 16px)')).toBeUndefined()
   })
 })

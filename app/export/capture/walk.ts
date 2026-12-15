@@ -9,6 +9,7 @@ import {
   firstFamily,
   isCollapsedTransform,
   isTransparent,
+  minSizeOf,
   parseBackdropBlur,
   parseBoxShadow,
   parseBrightness,
@@ -883,10 +884,10 @@ function visit(
   if ((rect.width === 0 || rect.height === 0) && children.length === 0) return null
   frame.sizing = sizingOf(style, frame.layout, box, children, path === ctx.rootPath)
   frame.children = children
-  if (style.minWidth !== 'auto' && style.minWidth !== '0px' && !style.minWidth.endsWith('%'))
-    frame.minWidth = parsePx(style.minWidth)
-  if (style.minHeight !== 'auto' && style.minHeight !== '0px' && !style.minHeight.endsWith('%'))
-    frame.minHeight = parsePx(style.minHeight)
+  const minWidth = minSizeOf(style.minWidth)
+  if (minWidth !== undefined) frame.minWidth = minWidth
+  const minHeight = minSizeOf(style.minHeight)
+  if (minHeight !== undefined) frame.minHeight = minHeight
   return frame
 }
 
