@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2, 2026-12-16
 
 Stories with a `play` scenario, which 0.2.1 started to export, showed what the rules for a story root and for focus
 had missed, and a browser update showed a gap in reading alignment.
